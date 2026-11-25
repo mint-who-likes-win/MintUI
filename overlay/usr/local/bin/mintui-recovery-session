@@ -1,0 +1,17 @@
+#!/bin/bash
+# 诊断模式的图形会话：openbox + ibus（中文输入）+ 恢复台。
+export DISPLAY=:0
+export GTK_IM_MODULE=ibus
+export QT_IM_MODULE=ibus
+export XMODIFIERS=@im=ibus
+export MOZ_ENABLE_WAYLAND=0
+
+# 极简桌面：openbox 当窗口管理器，够拖动/叠放/关窗就行
+openbox --config-file /usr/share/mintui/openbox-rc.xml >/dev/null 2>&1 &
+sleep 1
+
+# 中文输入法（用户要能用中文反驳 AI）
+ibus-daemon -drx --panel=disable >/dev/null 2>&1 &
+sleep 2
+
+/usr/local/bin/mintui-recovery

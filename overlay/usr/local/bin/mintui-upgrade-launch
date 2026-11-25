@@ -1,0 +1,19 @@
+#!/bin/sh
+# MintUI upgrade launcher: try the graphical front-end first, fall back to console
+GUI=/usr/local/bin/mintui-upgrade-gui
+MODE=/usr/local/bin/mintui-upgrade-mode
+
+start_gui() {
+    [ -x /usr/bin/startx ] || return 1
+    [ -x "$GUI" ] || return 1
+    MINTUI_GUI=1 /usr/bin/startx "$GUI" -- :0 vt1 -nolisten tcp
+    return $?
+}
+
+if start_gui; then
+    exit 0
+fi
+
+printf "\n[MintUI] graphical front-end unavailable, using console mode\n" > /dev/tty1 2>/dev/null
+unset MINTUI_GUI
+exec "$MODE"

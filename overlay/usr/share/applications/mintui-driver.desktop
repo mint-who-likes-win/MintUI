@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=驱动匹配
+Comment=检测硬件并安装匹配的固件
+Exec=sudo -n /usr/local/bin/mintui-driver-gui
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mintui-driver.png
+Terminal=false
+Categories=System;Settings;

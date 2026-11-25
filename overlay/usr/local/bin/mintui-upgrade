@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$(mintui-mode)" = live ]; then
+  exec mintui-guard "系统升级（mintui upgrade）"
+fi
+exec /opt/MintUI/mintui_upgrade.py "$@"

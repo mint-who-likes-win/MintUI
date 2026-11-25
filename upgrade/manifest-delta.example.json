@@ -1,0 +1,16 @@
+{
+  "format": "mintup",
+  "product": "MintUI",
+  "kind": "upgrade",
+  "from_version": "1.0 Pro (r4)",
+  "version": "1.0 Pro (r5)",
+  "version_id": "1.0pro-r5",
+  "arch": "amd64",
+  "channel": "internal-beta",
+  "build_time": "2026-11-23T19:54:00+0800",
+  "files": {
+    "usr/local/bin/mintui-install": "0000000000000000000000000000000000000000000000000000000000000000",
+    "usr/local/bin/mintui-upgrade": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "notes": "只换安装器与升级入口，不动桌面"
+}

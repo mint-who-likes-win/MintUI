@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""mintfetch —— 在终端里显示 MintUI 的薄荷叶标志与系统摘要。"""
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+
+R = "\033[0m"
+FG = {
+    "1": "\033[38;2;17;107;82m",     # 深色边缘
+    "2": "\033[38;2;47;181;133m",    # 叶身
+    "3": "\033[38;2;143;232;193m",   # 侧脉
+    "4": "\033[38;2;191;251;230m",   # 主脉
+}
+ACCENT = "\033[38;2;143;232;193m"
+DIM = "\033[38;2;126;140;135m"
+BOLD = "\033[1m"
+
+ART = [
+    "00000000000000000000",
+    "00000000000000000000",
+    "00000000022000000000",
+    "00000000322200000000",
+    "00000003322220000000",
+    "00000033334222100000",
+    "00000333334222210000",
+    "00001333344222221000",
+    "00013333344222222000",
+    "00133333344222222100",
+    "00133333344222222210",
+    "00133333344222222210",
+    "00133333344222222210",
+    "00133333344222222210",
+    "00133333344222222210",
+    "00133333344222222100",
+    "00013333344222222000",
+    "00001333344222221000",
+    "00000333334222210000",
+    "00000033334222100000",
+    "00000003322220000000",
+    "00000000322200000000",
+    "00000000022000000000",
+    "00000000000000000000",
+    "00000000110000000000",
+    "00000000110000000000",
+    "00000000110000000000",
+    "00000000000000000000",
+]
+
+
+def art_lines():
+    """两行像素合成一行半格字符：上像素作前景、下像素作背景。"""
+    lines = []
+    blank = "0" * len(ART[0])
+    for row in range(0, len(ART), 2):
+        top = ART[row]
+        bottom = ART[row + 1] if row + 1 < len(ART) else blank
+        out = []
+        for index in range(len(top)):
+            up, down = top[index], bottom[index]
+            if up in FG and down in FG:
+                if up == down:
+                    out.append(FG[up] + "█" + R)
+                else:
+                    out.append(FG[up] + FG[down].replace("38;2", "48;2") + "▀" + R)
+            elif up in FG:
+                out.append(FG[up] + "▀" + R)
+            elif down in FG:
+                out.append(FG[down] + "▄" + R)
+            else:
+                out.append(" ")
+        lines.append("".join(out))
+    return lines
+
+
+def read_kv(path):
+    data = {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if "=" in line and not line.startswith("#"):
+                    key, value = line.split("=", 1)
+                    data[key.strip()] = value.strip().strip('"')
+    except OSError:
+        pass
+    return data
+
+
+def os_line():
+    rel = read_kv("/etc/os-release")
+    name = rel.get("PRETTY_NAME", "Linux")
+    extra = read_kv("/etc/mintui-release")
+    if extra.get("variant") == "live-installer":
+        name += " · 试用模式"
+    return name
+
+
+def uptime_line():
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as handle:
+            seconds = int(float(handle.read().split()[0]))
+    except OSError:
+        return "未知"
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes = rest // 60
+    parts = []
+    if days:
+        parts.append(f"{days} 天")
+    if hours:
+        parts.append(f"{hours} 小时")
+    parts.append(f"{minutes} 分钟")
+    return " ".join(parts)
+
+
+def package_line():
+    mint, deb = 0, 0
+    for path in ("/var/lib/mint/installed.json", "/var/lib/mintui/installed.json"):
+        if os.path.exists(path):
+            try:
+                import json
+                with open(path, "r", encoding="utf-8") as handle:
+                    mint = len(json.load(handle))
+                break
+            except Exception:
+                pass
+    if shutil.which("dpkg-query"):
+        try:
+            out = subprocess.run(["dpkg-query", "-f", ".\n", "-W"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            deb = out.count("\n")
+        except Exception:
+            deb = 0
+    if deb:
+        return f"{mint} (mint) · {deb} (deb)"
+    return f"{mint} (mint)"
+
+
+def desktop_line():
+    found = []
+    for marker, label in (
+        ("/usr/share/xsessions/gnome.desktop", "GNOME"),
+        ("/usr/share/xsessions/plasma.desktop", "KDE Plasma"),
+        ("/usr/share/xsessions/xfce.desktop", "XFCE"),
+        ("/usr/share/xsessions/cinnamon.desktop", "Cinnamon"),
+    ):
+        if os.path.exists(marker) and label not in found:
+            found.append(label)
+    session = os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("DESKTOP_SESSION")
+    if session and session.upper() not in [f.upper() for f in found]:
+        found.insert(0, session)
+    return " / ".join(found) if found else "未安装桌面"
+
+
+def cpu_cores():
+    """可用核心数：优先取进程亲和性，能正确反映容器/cgroup 配额。"""
+    for getter in ("sched_getaffinity", "cpu_count"):
+        func = getattr(os, getter, None)
+        if func is None:
+            continue
+        try:
+            value = func(0) if getter == "sched_getaffinity" else func()
+            if value:
+                return len(value) if isinstance(value, (set, frozenset, list)) else value
+        except Exception:
+            continue
+    return 0
+
+
+def cpu_line():
+    model = ""
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.lower().startswith("model name"):
+                    model = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+    model = model or platform.processor() or "未知"
+    model = re.sub(r"\s*\d+-Core\s*", " ", model)
+    model = model.replace(" Processor", "").replace("  ", " ").strip()
+    cores = cpu_cores()
+    return f"{model} · {cores} 核可用" if cores else model
+
+
+def memory_line():
+    total = available = 0
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    total = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    available = int(line.split()[1])
+    except OSError:
+        return "未知"
+    return f"{(total - available) / 1048576:.1f} GiB / {total / 1048576:.1f} GiB"
+
+
+def shell_line():
+    shell = os.environ.get("SHELL", "/bin/sh")
+    name = os.path.basename(shell)
+    version = ""
+    try:
+        out = subprocess.run([shell, "--version"], capture_output=True, text=True, timeout=5).stdout
+        if out.startswith("GNU bash") and len(out.split()) > 3:
+            version = out.split()[3]
+    except Exception:
+        pass
+    return f"{name} {version}".strip()
+
+
+def main():
+    if not sys.stdout.isatty() and os.environ.get("MINTFETCH_FORCE_COLOR") != "1":
+        for key in FG:
+            FG[key] = ""
+        globals().update(ACCENT="", DIM="", BOLD="", R="")
+
+    host = "mintui"
+    try:
+        with open("/etc/hostname", "r", encoding="utf-8") as handle:
+            host = handle.read().strip() or host
+    except OSError:
+        host = platform.node().split(".")[0] or host
+    user = os.environ.get("USER") or "mint"
+
+    rows = [
+        ("OS", os_line()),
+        ("内核", platform.release()),
+        ("架构", platform.machine()),
+        ("运行", uptime_line()),
+        ("桌面", desktop_line()),
+        ("外壳", shell_line()),
+        ("软件包", package_line()),
+        ("内存", memory_line()),
+        ("处理器", cpu_line()),
+    ]
+
+    art = art_lines()
+    width = len(ART[0])
+    offset = max(0, (len(art) - len(rows)) // 2)
+
+    print()
+    print(f"  {BOLD}{ACCENT}{user}{R}@{BOLD}{ACCENT}{host}{R}")
+    print(f"  {DIM}{'─' * (len(user) + len(host) + 1)}{R}")
+    for index, line in enumerate(art):
+        label_row = index - offset
+        if 0 <= label_row < len(rows):
+            label, value = rows[label_row]
+            print(f"  {line}   {DIM}{label}{R}  {value}")
+        else:
+            print(f"  {line}")
+    print()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""MintUI 贪吃蛇 —— 方向键或 WASD 操作，吃满一屏也没个头。"""
+
+import random
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+COLS, ROWS = 20, 20
+CELL = 20
+
+CSS = """
+.cell { border-radius: 3px; background: #102420; }
+.grid { background: #0B1A16; border-radius: 6px; }
+.food { background: #FFD166; }
+.body { background: #21765E; }
+.head { background: #2FB585; }
+"""
+
+
+class Snake(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="MintUI 贪吃蛇")
+        self.set_border_width(16)
+        self.body = []
+        self.direction = (0, -1)
+        self.pending = (0, -1)
+        self.food = (0, 0)
+        self.score = 0
+        self.best = 0
+        self.running = False
+        self.dead = False
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            self.get_screen(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(box)
+
+        top = Gtk.Box(spacing=10)
+        box.pack_start(top, False, False, 0)
+        head = Gtk.Label()
+        head.set_markup("<span size='24000' weight='bold'>贪吃蛇</span>")
+        head.set_xalign(0)
+        top.pack_start(head, True, True, 0)
+        self.info = Gtk.Label()
+        self.info.set_xalign(1)
+        top.pack_end(self.info, False, False, 0)
+
+        self.grid = Gtk.Grid()
+        self.grid.set_row_spacing(2)
+        self.grid.set_column_spacing(2)
+        self.grid.get_style_context().add_class("grid")
+        self.cells = {}
+        for row in range(ROWS):
+            for col in range(COLS):
+                label = Gtk.Label()
+                label.set_size_request(CELL, CELL)
+                label.get_style_context().add_class("cell")
+                self.grid.attach(label, col, row, 1, 1)
+                self.cells[(col, row)] = label
+        box.pack_start(self.grid, False, False, 0)
+
+        row_box = Gtk.Box(spacing=8)
+        box.pack_start(row_box, False, False, 0)
+        self.toggle = Gtk.Button(label="开始")
+        self.toggle.set_size_request(-1, 46)
+        self.toggle.connect("clicked", lambda *_: self.toggle_run())
+        row_box.pack_start(self.toggle, True, True, 0)
+        for text, direction in (("◀", (-1, 0)), ("▲", (0, -1)), ("▼", (0, 1)), ("▶", (1, 0))):
+            button = Gtk.Button(label=text)
+            button.set_size_request(-1, 46)
+            button.connect("clicked", lambda _w, d=direction: self.turn(d))
+            row_box.pack_start(button, True, True, 0)
+
+        self.hint = Gtk.Label(label="方向键 / WASD，也能点上面的箭头")
+        self.hint.set_xalign(0)
+        box.pack_start(self.hint, False, False, 0)
+
+        self.connect("key-press-event", self.on_key)
+        self.reset()
+        GLib.timeout_add(160, self.tick_once)
+
+    def reset(self):
+        self.body = [(COLS // 2, ROWS // 2), (COLS // 2, ROWS // 2 + 1), (COLS // 2, ROWS // 2 + 2)]
+        self.direction = (0, -1)
+        self.pending = (0, -1)
+        self.score = 0
+        self.running = False
+        self.dead = False
+        self.toggle.set_label("开始")
+        self.hint.set_text("方向键 / WASD，也能点上面的箭头")
+        self.place_food()
+        self.update_info()
+        self.paint_all()
+
+    def place_food(self):
+        empty = [(col, row) for col in range(COLS) for row in range(ROWS) if (col, row) not in self.body]
+        self.food = random.choice(empty) if empty else (0, 0)
+
+    def update_info(self):
+        self.info.set_markup(
+            f"<span size='14000'>本局 <b>{self.score}</b>　最长 <b>{self.best}</b></span>")
+
+    def on_key(self, _widget, event):
+        mapping = {Gdk.KEY_Left: (-1, 0), Gdk.KEY_Right: (1, 0),
+                   Gdk.KEY_Up: (0, -1), Gdk.KEY_Down: (0, 1),
+                   Gdk.KEY_a: (-1, 0), Gdk.KEY_d: (1, 0),
+                   Gdk.KEY_w: (0, -1), Gdk.KEY_s: (0, 1)}
+        direction = mapping.get(event.keyval)
+        if direction:
+            self.turn(direction)
+            return True
+        if event.keyval == Gdk.KEY_space:
+            self.toggle_run()
+            return True
+        return False
+
+    def turn(self, direction):
+        if direction[0] == -self.direction[0] and direction[1] == -self.direction[1]:
+            return
+        self.pending = direction
+
+    def toggle_run(self):
+        if self.running:
+            self.running = False
+            self.toggle.set_label("继续")
+            return
+        if self.dead:
+            self.reset()
+        self.running = True
+        self.toggle.set_label("暂停")
+
+    def tick_once(self):
+        if self.running:
+            self.step()
+        return True
+
+    def step(self):
+        head_x, head_y = self.body[0]
+        step_x, step_y = self.pending
+        self.direction = self.pending
+        new_head = (head_x + step_x, head_y + step_y)
+        if not (0 <= new_head[0] < COLS and 0 <= new_head[1] < ROWS):
+            self.game_over("撞墙了")
+            return
+        if new_head in self.body[:-1]:
+            self.game_over("咬到自己了")
+            return
+        self.body.insert(0, new_head)
+        if new_head == self.food:
+            self.score += 1
+            self.best = max(self.best, len(self.body))
+            self.place_food()
+            self.update_info()
+        else:
+            self.body.pop()
+        self.paint_all()
+
+    def game_over(self, reason):
+        self.running = False
+        self.dead = True
+        self.toggle.set_label("重开")
+        self.hint.set_text(f"{reason}，长度 {len(self.body)}。点「重开」再来一局。")
+
+    def paint_all(self):
+        body = set(self.body)
+        for position, label in self.cells.items():
+            context = label.get_style_context()
+            for name in ("food", "body", "head"):
+                context.remove_class(name)
+            if position == self.body[0]:
+                context.add_class("head")
+            elif position in body:
+                context.add_class("body")
+            elif position == self.food:
+                context.add_class("food")
+
+
+def main():
+    win = Snake()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

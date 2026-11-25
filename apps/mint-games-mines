@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""MintUI 扫雷 —— 左键翻格、右键插旗，按钮点也行。"""
+
+import random
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+
+ROWS, COLS, MINES = 12, 12, 22
+
+CSS = """
+.cell { border-radius: 6px; font-weight: bold; }
+.hidden { background: #1B3D33; color: #4E6B61; }
+.flag { background: #1B3D33; color: #FFD166; }
+.open { background: #10201C; color: #E4FFF5; }
+.mine { background: #7A2E2E; color: #FFE9E9; }
+.boom { background: #B23A3A; color: #FFFFFF; }
+"""
+
+
+class Mines(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="MintUI 扫雷")
+        self.set_border_width(16)
+        self.set_default_size(540, 680)
+        self.buttons = {}
+        self.counts = []
+        self.mines = set()
+        self.flagged = set()
+        self.revealed = set()
+        self.boom = None
+        self.finished = False
+        self.first = True
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(box)
+
+        top = Gtk.Box(spacing=10)
+        box.pack_start(top, False, False, 0)
+        head = Gtk.Label()
+        head.set_markup("<span size='24000' weight='bold'>扫雷</span>")
+        head.set_xalign(0)
+        top.pack_start(head, True, True, 0)
+        self.info = Gtk.Label()
+        self.info.set_xalign(1)
+        top.pack_end(self.info, False, False, 0)
+
+        self.grid = Gtk.Grid()
+        self.grid.set_row_spacing(4)
+        self.grid.set_column_spacing(4)
+        box.pack_start(self.grid, True, True, 0)
+
+        bottom = Gtk.Box(spacing=8)
+        box.pack_start(bottom, False, False, 0)
+        restart = Gtk.Button(label="新局")
+        restart.connect("clicked", lambda *_: self.new_game())
+        bottom.pack_start(restart, False, False, 0)
+        self.hint = Gtk.Label(label="左键翻开，右键插旗")
+        self.hint.set_xalign(0)
+        bottom.pack_start(self.hint, True, True, 0)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            self.get_screen(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        self.new_game()
+
+    def new_game(self):
+        for child in list(self.grid.get_children()):
+            self.grid.remove(child)
+        self.buttons = {}
+        self.counts = [[0] * COLS for _ in range(ROWS)]
+        self.mines = set()
+        self.flagged = set()
+        self.revealed = set()
+        self.boom = None
+        self.finished = False
+        self.first = True
+        for row in range(ROWS):
+            for col in range(COLS):
+                button = Gtk.Button()
+                button.set_size_request(34, 34)
+                button.set_relief(Gtk.ReliefStyle.NONE)
+                button.get_style_context().add_class("cell")
+                button.connect("button-press-event", self.on_click, row, col)
+                self.grid.attach(button, col, row, 1, 1)
+                self.buttons[(row, col)] = button
+        self.grid.show_all()
+        self.hint.set_text("左键翻开，右键插旗")
+        self.update_info()
+
+    def update_info(self):
+        self.info.set_markup(f"<span size='14000'>剩余雷 <b>{MINES - len(self.flagged)}</b></span>")
+
+    def place_mines(self, safe_row, safe_col):
+        excluded = {(safe_row + d_row, safe_col + d_col)
+                    for d_row in (-1, 0, 1) for d_col in (-1, 0, 1)}
+        candidates = [(r, c) for r in range(ROWS) for c in range(COLS) if (r, c) not in excluded]
+        self.mines = set(random.sample(candidates, MINES))
+        for row, col in self.mines:
+            for d_row in (-1, 0, 1):
+                for d_col in (-1, 0, 1):
+                    near_row, near_col = row + d_row, col + d_col
+                    if 0 <= near_row < ROWS and 0 <= near_col < COLS:
+                        self.counts[near_row][near_col] += 1
+        self.first = False
+
+    def on_click(self, _button, event, row, col):
+        if self.finished:
+            return True
+        if event.button == 3:
+            self.toggle_flag(row, col)
+            return True
+        if event.button == 1:
+            self.reveal(row, col)
+            return True
+        return False
+
+    def toggle_flag(self, row, col):
+        if (row, col) in self.revealed:
+            return
+        if (row, col) in self.flagged:
+            self.flagged.discard((row, col))
+        else:
+            self.flagged.add((row, col))
+        self.paint(row, col)
+        self.update_info()
+
+    def paint(self, row, col):
+        button = self.buttons[(row, col)]
+        context = button.get_style_context()
+        for name in ("hidden", "flag", "open", "mine", "boom"):
+            context.remove_class(name)
+        if (row, col) == self.boom:
+            context.add_class("boom")
+            button.set_label("✸")
+            return
+        if (row, col) in self.flagged:
+            context.add_class("flag")
+            button.set_label("⚑")
+            return
+        if (row, col) in self.mines:
+            if self.finished:
+                context.add_class("mine")
+                button.set_label("✸")
+            else:
+                context.add_class("hidden")
+                button.set_label("")
+            return
+        if (row, col) in self.revealed:
+            context.add_class("open")
+            count = self.counts[row][col]
+            button.set_label("" if count == 0 else str(count))
+        else:
+            context.add_class("hidden")
+            button.set_label("")
+
+    def reveal(self, row, col):
+        if self.finished or (row, col) in self.flagged or (row, col) in self.revealed:
+            return
+        if self.first:
+            self.place_mines(row, col)
+        if (row, col) in self.mines:
+            self.boom = (row, col)
+            self.lose()
+            return
+        stack = [(row, col)]
+        while stack:
+            current = stack.pop()
+            if current in self.revealed or current in self.flagged:
+                continue
+            self.revealed.add(current)
+            self.paint(*current)
+            if self.counts[current[0]][current[1]] == 0:
+                for d_row in (-1, 0, 1):
+                    for d_col in (-1, 0, 1):
+                        near = (current[0] + d_row, current[1] + d_col)
+                        if 0 <= near[0] < ROWS and 0 <= near[1] < COLS and near not in self.mines:
+                            stack.append(near)
+        self.check_win()
+
+    def check_win(self):
+        if len(self.revealed) == ROWS * COLS - len(self.mines):
+            self.finished = True
+            self.hint.set_text("清完了，全赢。")
+
+    def lose(self):
+        self.finished = True
+        self.hint.set_text("踩雷了，开新局。")
+        for row in range(ROWS):
+            for col in range(COLS):
+                if (row, col) in self.mines or (row, col) == self.boom:
+                    self.paint(row, col)
+
+
+def main():
+    win = Mines()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

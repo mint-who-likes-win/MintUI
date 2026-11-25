@@ -1,0 +1,34 @@
+#!/bin/sh
+# MintUI 安装器自启入口（仅在 live 环境、用户已登录 GNOME 时运行）
+# 作用：把 X 显示环境透传给 sudo，并留下日志，便于排查“为什么没弹窗”。
+LOG=/tmp/mintui-install.log
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true; }
+
+log "自启入口启动 DISPLAY=${DISPLAY:-<空>} XAUTHORITY=${XAUTHORITY:-<空>}"
+
+# 内核参数 mintui.auto=1 时走无人值守安装（批量装机 / 自动化验证）
+if grep -qw "mintui.auto=1" /proc/cmdline 2>/dev/null; then
+    export MINTUI_AUTO=1
+    log "检测到 mintui.auto=1，进入无人值守安装"
+fi
+
+# 只在 live 环境跑；装到硬盘后安装器会删掉 /etc/mintui-live
+if [ ! -e /etc/mintui-live ]; then
+    log "非 live 环境（缺少 /etc/mintui-live），跳过"
+    exit 0
+fi
+
+if [ -z "$DISPLAY" ]; then
+    log "没有 DISPLAY，跳过（未进入图形会话）"
+    exit 0
+fi
+
+# 已经在跑就不再起第二份
+if ps -eo args 2>/dev/null | grep -q "^/usr/bin/python3 /usr/local/bin/mintui-install"; then
+    log "安装器已在运行，跳过"
+    exit 0
+fi
+
+log "调用 sudo -n -E /usr/local/bin/mintui-install"
+exec sudo -n -E /usr/local/bin/mintui-install >>"$LOG" 2>&1 || exit 0

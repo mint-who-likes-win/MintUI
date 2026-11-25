@@ -1,0 +1,20 @@
+#!/bin/sh
+# 面板旋转：默认什么都不做。
+# 需要转的时候显式指定：MINTUI_ROTATE=normal|left|right|inverted mintui-rotate
+# 或者写进 /etc/mintui/rotate.conf（单行，值同上），系统会自动应用。
+[ -n "$MINTUI_ROTATE" ] || {
+    [ -f /etc/mintui/rotate.conf ] && MINTUI_ROTATE=$(head -1 /etc/mintui/rotate.conf | tr -d " \t\r\n")
+}
+[ -n "$MINTUI_ROTATE" ] || exit 0
+command -v xrandr >/dev/null 2>&1 || exit 0
+out=$(xrandr 2>/dev/null | awk "/ connected/ {print \$1; exit}")
+case "$MINTUI_ROTATE" in
+    normal|left|right|inverted) ;;
+    *) exit 0 ;;
+esac
+if [ -n "$out" ]; then
+    xrandr --output "$out" --rotate "$MINTUI_ROTATE" 2>/dev/null || xrandr -o "$MINTUI_ROTATE" 2>/dev/null || true
+else
+    xrandr -o "$MINTUI_ROTATE" 2>/dev/null || true
+fi
+exit 0

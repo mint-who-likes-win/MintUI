@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""mint-toolbox —— MintUI 日常工具箱：磁盘、内存、缓存清理、系统信息，一个窗口全看到。"""
+
+import os
+import shutil
+import subprocess
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+ACCENT = "#2FB585"
+
+CLEAN_TARGETS = [
+    ("apt 包缓存", "apt-get clean", "/var/cache/apt/archives"),
+    ("用户缓存", "rm -rf /home/*/.cache/*", None),
+    ("journal 日志（保留 7 天）", "journalctl --vacuum-time=7d", None),
+    ("崩溃转储", "rm -rf /var/crash/*", "/var/crash"),
+]
+
+
+def human(size):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
+def dir_size(path):
+    total = 0
+    if not os.path.isdir(path):
+        return 0
+    for root, dirs, files in os.walk(path):
+        for name in files:
+            try:
+                target = os.path.join(root, name)
+                if not os.path.islink(target):
+                    total += os.path.getsize(target)
+            except OSError:
+                pass
+    return total
+
+
+def run_root(command):
+    """需要 root 的清理命令：优先 pkexec，其次 sudo -n。"""
+    if shutil.which("pkexec"):
+        return subprocess.run(["pkexec", "sh", "-c", command], capture_output=True, text=True)
+    if shutil.which("sudo"):
+        return subprocess.run(["sudo", "-n", "sh", "-c", command], capture_output=True, text=True)
+    return subprocess.CompletedProcess(command, 1, "", "没有 pkexec 或 sudo")
+
+
+class ToolboxWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="MintUI 工具箱")
+        self.set_default_size(560, 620)
+        self.set_border_width(16)
+        self.total_cleaned = 0
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(outer)
+
+        heading = Gtk.Label()
+        heading.set_markup("<span size='18000' weight='bold'>日常工具箱</span>")
+        heading.set_xalign(0)
+        outer.pack_start(heading, False, False, 0)
+
+        # 磁盘
+        outer.pack_start(section("磁盘"), False, False, 0)
+        self.disk_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        outer.pack_start(self.disk_rows, False, False, 0)
+
+        # 内存
+        outer.pack_start(section("内存"), False, False, 0)
+        self.memory_label = Gtk.Label(label="读取中…")
+        self.memory_label.set_xalign(0)
+        outer.pack_start(self.memory_label, False, False, 0)
+        self.memory_bar = Gtk.ProgressBar()
+        outer.pack_start(self.memory_bar, False, False, 0)
+
+        # 清理
+        outer.pack_start(section("清理"), False, False, 0)
+        self.clean_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        outer.pack_start(self.clean_box, False, False, 0)
+        for label, command, path in CLEAN_TARGETS:
+            row = Gtk.Box(spacing=8)
+            text = Gtk.Label(label=label)
+            text.set_xalign(0)
+            text.set_width_chars(24)
+            size_label = Gtk.Label(label="--")
+            size_label.set_xalign(1)
+            button = Gtk.Button(label="清理")
+            button.connect("clicked", self.on_clean, label, command)
+            row.pack_start(text, False, False, 0)
+            row.pack_start(size_label, True, True, 0)
+            row.pack_end(button, False, False, 0)
+            self.clean_box.pack_start(row, False, False, 0)
+            if path:
+                threading_size(self, path, size_label)
+            else:
+                self.measure(label, size_label)
+
+        self.clean_result = Gtk.Label(label="")
+        self.clean_result.set_xalign(0)
+        outer.pack_start(self.clean_result, False, False, 0)
+
+        # 系统信息
+        outer.pack_start(section("系统"), False, False, 0)
+        self.info = Gtk.Label(label="")
+        self.info.set_xalign(0)
+        self.info.set_line_wrap(True)
+        outer.pack_start(self.info, False, False, 0)
+
+        refresh = Gtk.Button(label="刷新")
+        refresh.connect("clicked", lambda *_: self.refresh())
+        outer.pack_end(refresh, False, False, 0)
+
+        self.refresh()
+
+    def refresh(self):
+        for child in self.disk_rows.get_children():
+            self.disk_rows.remove(child)
+        for mount in ("/", "/home"):
+            if not os.path.isdir(mount):
+                continue
+            usage = shutil.disk_usage(mount)
+            used = usage.total - usage.free
+            percent = used / usage.total if usage.total else 0
+            row = Gtk.Box(spacing=10)
+            name = Gtk.Label(label=mount)
+            name.set_xalign(0)
+            name.set_width_chars(8)
+            bar = Gtk.ProgressBar()
+            bar.set_fraction(percent)
+            bar.set_text(f"{human(used)} / {human(usage.total)}")
+            bar.set_show_text(True)
+            row.pack_start(name, False, False, 0)
+            row.pack_start(bar, True, True, 0)
+            self.disk_rows.pack_start(row, False, False, 0)
+        self.disk_rows.show_all()
+
+        total = available = 0
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("MemTotal:"):
+                        total = int(line.split()[1]) * 1024
+                    elif line.startswith("MemAvailable:"):
+                        available = int(line.split()[1]) * 1024
+        except OSError:
+            pass
+        if total:
+            used = total - available
+            self.memory_label.set_text(f"{human(used)} / {human(total)}（可用 {human(available)}）")
+            self.memory_bar.set_fraction(used / total)
+
+        kernel = os.uname().release
+        packages = "未知"
+        if shutil.which("dpkg-query"):
+            try:
+                out = subprocess.run(["dpkg-query", "-f", ".\\n", "-W"],
+                                     capture_output=True, text=True, timeout=5).stdout
+                packages = str(out.count("\n"))
+            except Exception:
+                pass
+        self.info.set_text(f"内核 {kernel}    架构 {os.uname().machine}    已装 deb 包 {packages}\n"
+                           f"主机名 {os.uname().nodename}")
+
+    def measure(self, label, size_label):
+        """按名字估算体积：apt 缓存能直接算，日志和缓存交给后台线程遍历。"""
+        paths = {
+            "apt 包缓存": "/var/cache/apt/archives",
+            "journal 日志（保留 7 天）": "/var/log/journal",
+            "崩溃转储": "/var/crash",
+        }
+        for path in paths.values():
+            pass
+        target = paths.get(label)
+        if label == "用户缓存":
+            threading_size_many(self, "/home", ".cache", size_label)
+        elif target:
+            threading_size(self, target, size_label)
+
+    def on_clean(self, _button, label, command):
+        before = shutil.disk_usage("/").free
+        self.clean_result.set_text(f"正在清理：{label} …")
+        import threading
+
+        def worker():
+            result = run_root(command)
+            after = shutil.disk_usage("/").free
+
+            def finish():
+                freed = after - before
+                if result.returncode == 0:
+                    self.clean_result.set_text(
+                        f"{label}：完成，释放约 {human(freed)}")
+                    self.refresh()
+                else:
+                    detail = (result.stderr or result.stdout or "").strip().splitlines()
+                    self.clean_result.set_text(
+                        f"{label}：失败（退出码 {result.returncode}），"
+                        f"{detail[-1] if detail else '需要管理员权限'}")
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+def section(text):
+    label = Gtk.Label()
+    label.set_markup(f"<b><span foreground='{ACCENT}'>{text}</span></b>")
+    label.set_xalign(0)
+    return label
+
+
+def threading_size(window, path, size_label):
+    import threading
+
+    def worker():
+        size = dir_size(path)
+
+        def finish():
+            size_label.set_text(human(size))
+            return False
+
+        GLib.idle_add(finish)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def place_window(window):
+    """按 MINT_UI_GEOM=x,y,w,h 摆好窗口，便于外部截图；未设置则交给窗口管理器。"""
+    spec = os.environ.get("MINT_UI_GEOM")
+    if not spec:
+        return False
+    try:
+        x, y, width, height = [int(part) for part in spec.split(",")]
+    except ValueError:
+        return False
+    window.move(x, y)
+    window.resize(width, height)
+    return False
+
+
+def publish_xid(window):
+    """把窗口 XID 写到 MINT_UI_XID 指定的文件，方便外部截图工具定位。"""
+    path = os.environ.get("MINT_UI_XID")
+    if not path:
+        return False
+    handle = window.get_window()
+    if handle:
+        try:
+            with open(path, "w", encoding="utf-8") as out:
+                out.write(f"{handle.get_xid()}\n")
+        except OSError:
+            pass
+    return False
+
+
+def threading_size_many(window, base, name, size_label):
+    """统计 /home/*/<name> 的总体积。"""
+    import threading
+
+    def worker():
+        total = 0
+        if os.path.isdir(base):
+            for entry in os.listdir(base):
+                total += dir_size(os.path.join(base, entry, name))
+
+        def finish():
+            size_label.set_text(human(total))
+            return False
+
+        GLib.idle_add(finish)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def main():
+    win = ToolboxWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    win.present()
+    GLib.timeout_add(500, lambda: place_window(win))
+    GLib.timeout_add(700, lambda: publish_xid(win))
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

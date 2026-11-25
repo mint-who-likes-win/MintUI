@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""MintUI 2048 —— 方向键或点按钮都能玩，纯本地、不联网。"""
+
+import random
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk
+
+SIZE = 4
+TARGET = 2048
+
+PALETTE = {
+    2: ("#1B3D33", "#E4FFF5"),
+    4: ("#20503F", "#E4FFF5"),
+    8: ("#2A6B4E", "#F3FFFB"),
+    16: ("#2F8B60", "#FFFFFF"),
+    32: ("#38A971", "#FFFFFF"),
+    64: ("#46C185", "#08251A"),
+    128: ("#6FD79E", "#08251A"),
+    256: ("#98E5B9", "#08251A"),
+    512: ("#C7F1D7", "#08251A"),
+    1024: ("#E8FBEF", "#08251A"),
+    2048: ("#FFD166", "#2B1D00"),
+}
+
+CSS = """
+.tile { border-radius: 10px; }
+.free { background: #10201C; }
+"""
+
+
+class Game2048(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="MintUI 2048")
+        self.set_default_size(520, 640)
+        self.set_border_width(18)
+        self.board = [[0] * SIZE for _ in range(SIZE)]
+        self.score = 0
+        self.best = 0
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data((CSS + "".join(
+            f".v{value} {{ background: {bg}; color: {fg}; }}"
+            for value, (bg, fg) in PALETTE.items())).encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.add(box)
+
+        top = Gtk.Box(spacing=10)
+        box.pack_start(top, False, False, 0)
+        head = Gtk.Label()
+        head.set_markup("<span size='26000' weight='bold'>2048</span>")
+        head.set_xalign(0)
+        top.pack_start(head, True, True, 0)
+        self.score_label = Gtk.Label()
+        self.score_label.set_xalign(1)
+        top.pack_end(self.score_label, False, False, 0)
+
+        grid = Gtk.Grid()
+        grid.set_row_spacing(10)
+        grid.set_column_spacing(10)
+        box.pack_start(grid, True, True, 0)
+        self.tiles = {}
+        for row in range(SIZE):
+            for col in range(SIZE):
+                label = Gtk.Label()
+                label.set_size_request(104, 104)
+                label.set_hexpand(True)
+                label.set_vexpand(True)
+                label.get_style_context().add_class("tile")
+                grid.attach(label, col, row, 1, 1)
+                self.tiles[(row, col)] = label
+
+        controls = Gtk.Box(spacing=8)
+        box.pack_start(controls, False, False, 0)
+        for text, direction in (("◀ 左", "left"), ("▲ 上", "up"), ("▼ 下", "down"), ("▶ 右", "right")):
+            button = Gtk.Button(label=text)
+            button.set_size_request(-1, 46)
+            button.connect("clicked", lambda _w, d=direction: self.move(d))
+            controls.pack_start(button, True, True, 0)
+
+        bottom = Gtk.Box(spacing=8)
+        box.pack_start(bottom, False, False, 0)
+        restart = Gtk.Button(label="新局")
+        restart.connect("clicked", lambda *_: self.new_game())
+        bottom.pack_start(restart, False, False, 0)
+        self.hint = Gtk.Label(label="方向键也能操作")
+        self.hint.set_xalign(0)
+        bottom.pack_start(self.hint, True, True, 0)
+
+        self.connect("key-press-event", self.on_key)
+        self.new_game()
+
+    def on_key(self, _widget, event):
+        mapping = {Gdk.KEY_Left: "left", Gdk.KEY_Right: "right",
+                   Gdk.KEY_Up: "up", Gdk.KEY_Down: "down",
+                   Gdk.KEY_a: "left", Gdk.KEY_d: "right",
+                   Gdk.KEY_w: "up", Gdk.KEY_s: "down"}
+        direction = mapping.get(event.keyval)
+        if direction:
+            self.move(direction)
+            return True
+        return False
+
+    def new_game(self):
+        self.board = [[0] * SIZE for _ in range(SIZE)]
+        self.score = 0
+        self.spawn()
+        self.spawn()
+        self.refresh()
+
+    def spawn(self):
+        empty = [(r, c) for r in range(SIZE) for c in range(SIZE) if self.board[r][c] == 0]
+        if not empty:
+            return
+        row, col = random.choice(empty)
+        self.board[row][col] = 4 if random.random() < 0.1 else 2
+
+    def compress(self, line):
+        values = [value for value in line if value]
+        merged = []
+        index = 0
+        while index < len(values):
+            if index + 1 < len(values) and values[index] == values[index + 1]:
+                merged.append(values[index] * 2)
+                self.score += values[index] * 2
+                index += 2
+            else:
+                merged.append(values[index])
+                index += 1
+        return merged + [0] * (SIZE - len(merged))
+
+    def move(self, direction):
+        before = [row[:] for row in self.board]
+        for index in range(SIZE):
+            if direction in ("left", "right"):
+                line = [self.board[index][col] for col in range(SIZE)]
+                if direction == "right":
+                    line = line[::-1]
+                result = self.compress(line)
+                if direction == "right":
+                    result = result[::-1]
+                for col in range(SIZE):
+                    self.board[index][col] = result[col]
+            else:
+                line = [self.board[row][index] for row in range(SIZE)]
+                if direction == "down":
+                    line = line[::-1]
+                result = self.compress(line)
+                if direction == "down":
+                    result = result[::-1]
+                for row in range(SIZE):
+                    self.board[row][index] = result[row]
+        if self.board != before:
+            self.spawn()
+            self.refresh()
+            if self.check_end():
+                return True
+        return False
+
+    def check_end(self):
+        top = max(cell for row in self.board for cell in row)
+        if top >= TARGET:
+            self.hint.set_text(f"到手了：{top}，可以开新局了")
+        elif not self.movable():
+            self.hint.set_text(f"没有可动的方向了，最终 {top}")
+        return False
+
+    def movable(self):
+        for row in range(SIZE):
+            for col in range(SIZE):
+                value = self.board[row][col]
+                if value == 0:
+                    return True
+                if col + 1 < SIZE and self.board[row][col + 1] == value:
+                    return True
+                if row + 1 < SIZE and self.board[row + 1][col] == value:
+                    return True
+        return False
+
+    def refresh(self):
+        for row in range(SIZE):
+            for col in range(SIZE):
+                value = self.board[row][col]
+                label = self.tiles[(row, col)]
+                context = label.get_style_context()
+                for existing in [c for c in context.list_classes() if c.startswith("v") or c == "free"]:
+                    context.remove_class(existing)
+                if value == 0:
+                    context.add_class("free")
+                    label.set_markup("")
+                else:
+                    context.add_class(f"v{value}")
+                    size = 26000 if value < 100 else 20000
+                    label.set_markup(f"<span size='{size}' weight='bold'>{value}</span>")
+        self.best = max(self.best, self.score)
+        self.score_label.set_markup(
+            f"<span size='15000'>本局 <b>{self.score}</b>　最高 <b>{self.best}</b></span>")
+
+
+def main():
+    win = Game2048()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

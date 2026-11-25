@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0a1512"/>
+      <stop offset="48%" stop-color="#102019"/>
+      <stop offset="100%" stop-color="#173026"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#5fd6a8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#5fd6a8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#63cda6"/>
+      <stop offset="100%" stop-color="#21694f"/>
+    </linearGradient>
+    <linearGradient id="leaf2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5fd6a8"/>
+      <stop offset="100%" stop-color="#2b7f62"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <circle cx="1500" cy="210" r="540" fill="url(#glow)"/>
+  <circle cx="1620" cy="170" r="250" fill="#63cda6" opacity="0.05"/>
+  <circle cx="230" cy="920" r="330" fill="#000000" opacity="0.22"/>
+  <circle cx="1760" cy="890" r="130" fill="#63cda6" opacity="0.07"/>
+
+  <g transform="translate(960 540) rotate(-18)">
+    <path d="M 0 -300 C 240 -220 300 60 0 320 C -300 60 -240 -220 0 -300 Z" fill="url(#leaf)"/>
+    <path d="M 0 -280 C 8 -120 8 120 0 300" stroke="#b7f0d8" stroke-width="6" fill="none" opacity="0.55"/>
+    <path d="M 0 -140 C 70 -110 120 -60 150 10" stroke="#b7f0d8" stroke-width="4" fill="none" opacity="0.35"/>
+    <path d="M 0 -140 C -70 -110 -120 -60 -150 10" stroke="#b7f0d8" stroke-width="4" fill="none" opacity="0.35"/>
+    <path d="M 0 20 C 80 40 130 90 150 150" stroke="#b7f0d8" stroke-width="4" fill="none" opacity="0.35"/>
+    <path d="M 0 20 C -80 40 -130 90 -150 150" stroke="#b7f0d8" stroke-width="4" fill="none" opacity="0.35"/>
+  </g>
+
+  <g transform="translate(410 300) rotate(28) scale(0.5)">
+    <path d="M 0 -300 C 240 -220 300 60 0 320 C -300 60 -240 -220 0 -300 Z" fill="url(#leaf2)" opacity="0.75"/>
+  </g>
+  <g transform="translate(1520 770) rotate(-42) scale(0.42)">
+    <path d="M 0 -300 C 240 -220 300 60 0 320 C -300 60 -240 -220 0 -300 Z" fill="url(#leaf2)" opacity="0.68"/>
+  </g>
+  <g transform="translate(330 760) rotate(64) scale(0.22)">
+    <path d="M 0 -300 C 240 -220 300 60 0 320 C -300 60 -240 -220 0 -300 Z" fill="#2b7f62" opacity="0.28"/>
+  </g>
+  <g transform="translate(1660 420) rotate(-70) scale(0.16)">
+    <path d="M 0 -300 C 240 -220 300 60 0 320 C -300 60 -240 -220 0 -300 Z" fill="#2b7f62" opacity="0.22"/>
+  </g>
+</svg>

@@ -1,0 +1,428 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""MintUI 系统信息面板（mintui-about）
+
+深薄荷风格，页面之间用滑动过渡；显示系统/硬件/桌面/软件包四块信息。
+只读系统文件，不需要 root。
+"""
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf  # noqa: E402
+
+import os
+import platform
+import shutil
+import subprocess
+
+CSS = """
+headerbar, .titlebar {
+  background-image: none;
+  background-color: #16241E;
+  border-bottom: 1px solid #2C4237;
+  box-shadow: none;
+  color: #E3F1E9;
+}
+headerbar .title,
+headerbar label {
+  color: #E3F1E9;
+}
+headerbar button {
+  background-image: none;
+  background-color: #1B2A23;
+  color: #E3F1E9;
+  border: 1px solid #2C4237;
+  border-radius: 9px;
+  transition: background-color 160ms ease;
+}
+headerbar button:hover {
+  background-color: #22352C;
+}
+window.about {
+  background-color: #101B16;
+}
+headerbar {
+  background-color: #16241E;
+  border-bottom: 1px solid #2C4237;
+  box-shadow: none;
+  color: #E3F1E9;
+}
+.card {
+  background-color: #1B2A23;
+  border: 1px solid #2C4237;
+  border-radius: 14px;
+}
+.card:hover {
+  background-color: #22352C;
+  border-color: rgba(143,191,69,0.45);
+}
+.title {
+  color: #E3F1E9;
+  font-weight: bold;
+  font-size: 15px;
+}
+.sub {
+  color: #9DB3A8;
+  font-size: 12px;
+}
+.value {
+  color: #E3F1E9;
+  font-size: 13px;
+}
+.accent {
+  color: #8FBF45;
+}
+button.flat {
+  background: transparent;
+  border: 1px solid #2C4237;
+  border-radius: 10px;
+  color: #E3F1E9;
+}
+button.flat:hover {
+  background-color: rgba(143,191,69,0.18);
+  border-color: #8FBF45;
+}
+.brand {
+  color: #E3F1E9;
+  font-size: 26px;
+  font-weight: 800;
+}
+.badge {
+  color: #0C1712;
+  background-color: #8FBF45;
+  border-radius: 8px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.groupnum {
+  color: #E3F1E9;
+  font-size: 19px;
+  font-weight: 800;
+}
+"""
+
+
+def read_first(path, default="未知"):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            return fh.readline().strip() or default
+    except OSError:
+        return default
+
+
+def mem_gb():
+    try:
+        info = {}
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                info[key] = int(rest.strip().split()[0])
+        return info.get("MemTotal", 0) / 1024.0 / 1024.0, info.get("MemAvailable", 0) / 1024.0 / 1024.0
+    except (OSError, ValueError, IndexError):
+        return 0.0, 0.0
+
+
+def cpu_model():
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.lower().startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or "未知"
+
+
+def distro():
+    for path in ("/etc/mintui-release", "/etc/os-release"):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith(("PRETTY_NAME", "MINTUI")):
+                        return line.split("=", 1)[1].strip().strip('"')
+        except OSError:
+            continue
+    return "MintUI"
+
+
+DB = "/var/lib/mintui/db.sqlite3"
+
+def pkg_rows():
+    """读 mintpm2 的 SQLite 状态库，返回 [(name, version)]。"""
+    try:
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % DB, uri=True, timeout=3)
+        rows = [tuple(r) for r in conn.execute(
+            "SELECT name, version FROM pkg ORDER BY name")]
+        conn.close()
+        return rows
+    except Exception:
+        return []
+
+def installed_count():
+    return len(pkg_rows())
+
+def store_size():
+    total = 0
+    try:
+        for root, _, files in os.walk("/usr/lib/mintui/store"):
+            for f in files:
+                try:
+                    total += os.lstat(os.path.join(root, f)).st_size
+                except OSError:
+                    pass
+    except OSError:
+        return "未知"
+    return "%.0f MB" % (total / 1048576.0)
+
+def release_version_id():
+    try:
+        import json
+        return json.load(open("/etc/mintui/release.json")).get("version_id", "")
+    except Exception:
+        return ""
+
+def release_title():
+    try:
+        import json
+        d = json.load(open("/etc/mintui/release.json"))
+        return d.get("version") or d.get("version_id", "")
+    except Exception:
+        return ""
+
+def release_codename():
+    try:
+        import json
+        return json.load(open("/etc/mintui/release.json")).get("codename", "Start")
+    except Exception:
+        return "Start"
+
+
+def release_label():
+    t = release_title()
+    return ("MintUI %s" % t) if t else distro()
+
+DESKTOP_NAMES = {"mintdesk": "Mint Shelf（实验）", "gnome": "GNOME",
+                 "xfce": "XFCE", "kde": "KDE Plasma", "cinnamon": "Cinnamon"}
+
+def desktop_label():
+    de = ""
+    try:
+        for line in open("/etc/mintui/desktop.conf"):
+            if line.startswith("desktop="):
+                de = line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    if de:
+        return DESKTOP_NAMES.get(de, de)
+    if os.environ.get("XDG_CURRENT_DESKTOP", "").strip() == "MintUI":
+        return "Mint Shelf（实验）"
+    return gnome_version()
+
+
+def disk_info():
+    try:
+        usage = shutil.disk_usage("/")
+        return usage.total / 1024 ** 3, usage.free / 1024 ** 3
+    except OSError:
+        return 0.0, 0.0
+
+
+def gnome_version():
+    try:
+        out = subprocess.run(["gnome-shell", "--version"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "GNOME"
+    except (OSError, subprocess.SubprocessError):
+        return "GNOME"
+
+
+class Card(Gtk.Box):
+    def __init__(self, title, subtitle):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.get_style_context().add_class("card")
+        self.set_margin_top(6)
+        self.set_margin_bottom(6)
+        self.set_margin_start(4)
+        self.set_margin_end(4)
+        self.set_border_width(14)
+        head = Gtk.Label(xalign=0)
+        head.set_markup(f'<span size="large" weight="bold">{title}</span>')
+        head.get_style_context().add_class("title")
+        self.pack_start(head, False, False, 0)
+        if subtitle:
+            sub = Gtk.Label(xalign=0)
+            sub.set_text(subtitle)
+            sub.get_style_context().add_class("sub")
+            self.pack_start(sub, False, False, 0)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.pack_start(self.body, False, False, 4)
+
+    def add_row(self, key, value):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        k = Gtk.Label(xalign=0, label=key)
+        k.get_style_context().add_class("sub")
+        k.set_size_request(96, -1)
+        v = Gtk.Label(xalign=0, label=str(value))
+        v.get_style_context().add_class("value")
+        v.set_ellipsize(Pango.EllipsizeMode.END)
+        row.pack_start(k, False, False, 0)
+        row.pack_start(v, True, True, 0)
+        self.body.pack_start(row, False, False, 0)
+
+
+class About(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="关于 MintUI")
+        self.set_default_size(780, 1000)
+        self.get_style_context().add_class("about")
+        self.set_opacity(0.0)
+
+        header = Gtk.HeaderBar()
+        header.set_show_close_button(True)
+        header.set_title("关于 MintUI")
+        sub = Gtk.Label(label="DEV build · 代号 Start")
+        sub.get_style_context().add_class("sub")
+        header.pack_end(sub)
+        self.set_titlebar(header)
+
+        stack = Gtk.Stack()
+        stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        stack.set_transition_duration(320)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        page.set_border_width(12)
+        scroll.add(page)
+
+        total, free = disk_info()
+        mem_total, mem_avail = mem_gb()
+
+        # 品牌头：系统 LOGO + 版本 + 内测代号
+        brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        brand_box.set_margin_top(4)
+        brand_box.set_margin_bottom(10)
+        logo = Gtk.Image()
+        for path in ("/usr/share/pixmaps/mintui-logo-mark.png",
+                     "/usr/share/pixmaps/mintui-logo.png",
+                     "/usr/lib/mintui/icons/hicolor/256x256/apps/mintui.png"):
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 104, 104, True)
+                logo.set_from_pixbuf(pb)
+                break
+            except Exception:
+                continue
+        brand_box.pack_start(logo, False, False, 0)
+        btxt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        bt1 = Gtk.Label(label="MintUI", xalign=0)
+        bt1.get_style_context().add_class("brand")
+        btxt.pack_start(bt1, False, False, 0)
+        bt2 = Gtk.Label(label=release_label(), xalign=0)
+        bt2.get_style_context().add_class("sub")
+        btxt.pack_start(bt2, False, False, 0)
+        bbadge = Gtk.Label(label="DEV build · 内测", xalign=0)
+        bbadge.get_style_context().add_class("badge")
+        bbadge.set_halign(Gtk.Align.START)
+        btxt.pack_start(bbadge, False, False, 0)
+        brand_box.pack_start(btxt, False, False, 0)
+        page.pack_start(brand_box, False, False, 0)
+
+        gbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        gbar.get_style_context().add_class("card")
+        gbar.set_border_width(12)
+        gbar.set_margin_top(2)
+        gbar.set_margin_bottom(8)
+        gl = Gtk.Label(label="内测交流群", xalign=0)
+        gl.get_style_context().add_class("sub")
+        gbar.pack_start(gl, False, False, 0)
+        gn = Gtk.Label(label="823159083", xalign=0)
+        gn.get_style_context().add_class("groupnum")
+        gbar.pack_start(gn, False, False, 0)
+        gtip = Gtk.Label(label="安装 / 启动 / 驱动 / 崩溃日志", xalign=1)
+        gtip.get_style_context().add_class("sub")
+        gbar.pack_end(gtip, False, False, 0)
+        page.pack_start(gbar, False, False, 0)
+
+        self._system_card = Card("系统", "发行版与内核")
+        self._system_card.add_row("发行版", distro())
+        self._system_card.add_row("版本号", release_version_id())
+        self._system_card.add_row("构建类型", "DEV build（内测）")
+        self._system_card.add_row("测试代号", release_codename())
+        self._system_card.add_row("内核", platform.release())
+        self._system_card.add_row("架构", platform.machine())
+        self._system_card.add_row("桌面", desktop_label())
+        page.pack_start(self._system_card, False, False, 0)
+
+        self._hw_card = Card("硬件", "处理器 / 内存 / 磁盘")
+        self._hw_card.add_row("处理器", cpu_model())
+        self._hw_card.add_row("核心", str(os.cpu_count() or 0))
+        self._hw_card.add_row("内存", f"{mem_total:.1f} GB（可用 {mem_avail:.1f} GB）")
+        self._hw_card.add_row("根分区", f"{total:.1f} GB（剩余 {free:.1f} GB）")
+        page.pack_start(self._hw_card, False, False, 0)
+
+        self._pkg_card = Card("软件包", "由 mintpm2 管理（mintpkg-2）")
+        self._pkg_card.add_row("已装包", f"{installed_count()} 个")
+        self._pkg_card.add_row("包格式", "mintpkg-2")
+        self._pkg_card.add_row("存储", store_size())
+        self._pkg_card.add_row("仓库", "见 mint repo list")
+        page.pack_start(self._pkg_card, False, False, 0)
+
+
+        stack.add_titled(scroll, "info", "系统信息")
+
+        # 第二个页面：包清单，滑过去
+        pkg_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        pkg_page.set_border_width(16)
+        listing = Gtk.Label(xalign=0, wrap=True)
+        listing.set_markup(self._package_markup())
+        pkg_page.pack_start(listing, False, False, 0)
+        stack.add_titled(pkg_page, "packages", "已装包")
+
+        switcher = Gtk.StackSwitcher()
+        switcher.set_stack(stack)
+        switcher.set_halign(Gtk.Align.CENTER)
+        switcher.set_margin_top(6)
+        switcher.set_margin_bottom(6)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.pack_start(switcher, False, False, 0)
+        box.pack_start(stack, True, True, 0)
+        self.add(box)
+
+        self.connect("destroy", Gtk.main_quit)
+        self.show_all()
+        self._fade_in()
+
+    def _package_markup(self):
+        rows = pkg_rows()
+        if not rows:
+            return "还没有安装任何包。"
+        return "\n".join('<span foreground="#8FBF45">%s</span>  <span foreground="#9DB3A8">%s</span>'
+                          % (n, v) for n, v in rows)
+
+    def _fade_in(self):
+        step = {"v": 0.0}
+
+        def tick():
+            step["v"] += 0.08
+            self.set_opacity(min(1.0, step["v"]))
+            return step["v"] < 1.0
+
+        GLib.timeout_add(16, tick)
+
+
+def main():
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS.encode("utf-8"))
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_USER
+        )
+    About()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

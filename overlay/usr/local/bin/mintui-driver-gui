@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""MintUI 驱动匹配向导 —— 首次开机自动弹出，列出硬件并让用户选择要联网安装的驱动。
+
+用法：
+  mintui-driver-gui         手动打开（始终显示）
+  mintui-driver-gui --auto  开机自动调用（已处理过则直接退出）
+"""
+
+import gi, os, sys, subprocess, threading
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+
+MARK_DIR = "/var/lib/mintui"
+ENABLED = os.path.join(MARK_DIR, "driver-enabled")
+DONE = os.path.join(MARK_DIR, "driver-done")
+BACKEND = "/usr/local/bin/mintui-driver-setup"
+
+# 类别 -> (标题, lspci 匹配, 说明)
+CATS = [
+    ("gpu", "显卡", r"VGA compatible controller|3D controller|Display controller",
+     "图形芯片固件（AMD / NVIDIA / Intel 微码）"),
+    ("wifi", "无线网卡", r"Network controller",
+     "Wi-Fi 固件（Intel / Atheros / Broadcom / Realtek）"),
+    ("net", "有线网卡", r"Ethernet controller",
+     "有线网卡固件与固件包"),
+    ("bt", "蓝牙", r"Bluetooth",
+     "蓝牙适配器固件"),
+    ("audio", "声卡", r"Audio device|Multimedia audio",
+     "音频编解码固件"),
+]
+
+CSS = b"""
+window, window.background { background-color: #f7f8fa; background-image: none; }
+.rootbg { background-color: #f7f8fa; }
+.brand { color: #2f9e7e; font-size: 26px; font-weight: 800; }
+h1 { font-size: 20px; font-weight: 700; color: #1f2430; }
+.sub { color: #8b93a1; font-size: 12px; }
+.card { background-color: #ffffff; background-image: none;
+        border: 1px solid #dfe3e9; border-radius: 14px; padding: 14px; }
+.dev { color: #6b7280; font-size: 11px; font-family: monospace; }
+label { color: #1f2430; }
+
+/* checkbox: force visible indicator */
+checkbutton { color: #1f2430; }
+checkbutton check {
+    min-width: 22px; min-height: 22px;
+    border: 2px solid #b8c2cc; border-radius: 6px;
+    background-color: #ffffff; background-image: none;
+    color: #1f2430;
+}
+checkbutton:checked check {
+    background-color: #2f9e7e; border-color: #2f9e7e; color: #ffffff;
+}
+checkbutton:checked { color: #1f2430; }
+
+button.main { background-color: #2f9e7e; background-image: none; color: #ffffff;
+              border: none; border-radius: 10px; padding: 11px 26px;
+              font-weight: 700; font-size: 14px; }
+button.main:hover { background-color: #35b08c; }
+button.ghost { background-color: #ffffff; background-image: none; color: #4a5262;
+               border: 1px solid #dfe3e9; border-radius: 10px; padding: 10px 22px; }
+progressbar trough { background-color: #eceef2; border-radius: 5px; min-height: 8px; }
+progressbar progress { background-color: #2f9e7e; border-radius: 5px; min-height: 8px; }
+"""
+
+def sh(cmd):
+    return subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True)
+
+
+def scan_hw():
+    """返回 {cat_id: [设备描述...]}"""
+    found = {c[0]: [] for c in CATS}
+    try:
+        out = sh("lspci -nn").stdout
+    except Exception:
+        out = ""
+    for line in out.splitlines():
+        low = line.lower()
+        for cid, title, pat, _desc in CATS:
+            import re
+            if re.search(pat, line, re.I):
+                name = line.split(":", 1)[-1].strip()
+                found[cid].append(name)
+                break
+    # 蓝牙通常在 USB 上，lspci 抓不到
+    try:
+        usb = sh("lsusb").stdout.lower()
+        if "bluetooth" in usb:
+            dev = [l for l in usb.splitlines() if "bluetooth" in l]
+            if dev:
+                found["bt"].append(dev[0].strip())
+    except Exception:
+        pass
+    return found
+
+
+class DriverGUI:
+    def __init__(self, auto=False):
+        self.auto = auto
+        self.checks = {}
+        self.proc = None
+        self.ok = False
+
+        self.win = Gtk.Window(title="MintUI 驱动匹配")
+        self.win.set_default_size(780, 620)
+        self.win.set_position(Gtk.WindowPosition.CENTER)
+        self.win.connect("destroy", self.on_destroy)
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        box.set_border_width(30)
+        box.get_style_context().add_class("rootbg")
+        self.win.add(box)
+
+        lb = Gtk.Label(label="MintUI 驱动匹配", xalign=0)
+        lb.get_style_context().add_class("brand")
+        box.pack_start(lb, False, False, 0)
+
+        self.hw = scan_hw()
+        desc = Gtk.Label(xalign=0, label=(
+            "下面是检测到的硬件。勾选需要联网安装固件/驱动的类别，"
+            "系统只会下载你这个硬件真正匹配的包，不会更换内核。"))
+        desc.set_line_wrap(True)
+        desc.get_style_context().add_class("sub")
+        box.pack_start(desc, False, False, 0)
+
+        # 硬件卡片列表
+        listbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for cid, title, _pat, hint in CATS:
+            card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            card.get_style_context().add_class("card")
+            cb = Gtk.CheckButton()
+            present = bool(self.hw.get(cid))
+            cb.set_active(present)
+            cb.set_sensitive(True)
+            card.pack_start(cb, False, False, 0)
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            t1 = Gtk.Label(label="%s%s" % (title, "" if present else "（未检测到）"), xalign=0)
+            t1.get_style_context().add_class("h1")
+            t2 = Gtk.Label(label=hint, xalign=0)
+            t2.get_style_context().add_class("sub")
+            vb.pack_start(t1, False, False, 0)
+            vb.pack_start(t2, False, False, 0)
+            if present:
+                for d in self.hw[cid][:3]:
+                    dl = Gtk.Label(label=d, xalign=0)
+                    dl.get_style_context().add_class("dev")
+                    dl.set_ellipsize(3)
+                    vb.pack_start(dl, False, False, 0)
+            card.pack_start(vb, True, True, 0)
+            listbox.pack_start(card, False, False, 0)
+            self.checks[cid] = cb
+
+        sw0 = Gtk.ScrolledWindow()
+        sw0.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw0.add(listbox)
+        box.pack_start(sw0, True, True, 0)
+
+        # 进度与日志
+        self.pb = Gtk.ProgressBar()
+        self.pb.set_no_show_all(True)
+        box.pack_start(self.pb, False, False, 0)
+        self.status = Gtk.Label(label="", xalign=0)
+        self.status.get_style_context().add_class("sub")
+        box.pack_start(self.status, False, False, 0)
+
+        self.logsw = Gtk.ScrolledWindow()
+        self.logsw.set_size_request(-1, 130)
+        self.logsw.set_no_show_all(True)
+        self.log = Gtk.TextView()
+        self.log.set_editable(False)
+        self.log.set_cursor_visible(False)
+        self.logbuf = self.log.get_buffer()
+        self.logsw.add(self.log)
+        box.pack_start(self.logsw, False, False, 0)
+
+        # 按钮栏
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.notice = Gtk.Label(label="", xalign=0)
+        self.notice.get_style_context().add_class("sub")
+        bar.pack_start(self.notice, True, True, 0)
+        self.btn_skip = Gtk.Button(label="以后再说")
+        self.btn_skip.get_style_context().add_class("ghost")
+        self.btn_start = Gtk.Button(label="开始安装")
+        self.btn_start.get_style_context().add_class("main")
+        self.btn_skip.connect("clicked", self.on_skip)
+        self.btn_start.connect("clicked", self.on_start)
+        bar.pack_start(self.btn_skip, False, False, 0)
+        bar.pack_start(self.btn_start, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+
+        if not any(self.hw.get(c[0]) for c in CATS):
+            self.notice.set_text("没扫描到需要额外驱动的硬件，可以直接关闭。")
+            self.btn_start.set_sensitive(False)
+
+        self.win.show_all()
+        self.pb.hide()
+        self.logsw.hide()
+
+    # ---- 日志
+    def append(self, text):
+        end = self.logbuf.get_end_iter()
+        self.logbuf.insert(end, text + "\n")
+        return False
+
+    def on_skip(self, *a):
+        try:
+            os.makedirs(MARK_DIR, exist_ok=True)
+            open(DONE, "w").write("skipped\n")
+        except Exception:
+            pass
+        self.win.destroy()
+
+    # ---- 安装
+    def on_start(self, *a):
+        sel = ",".join([cid for cid, cb in self.checks.items() if cb.get_active()])
+        if not sel:
+            self.notice.set_text("至少勾选一项，或点「以后再说」。")
+            return
+        self.btn_start.set_sensitive(False)
+        self.btn_skip.set_sensitive(False)
+        self.pb.show()
+        self.logsw.show()
+        self.pb.set_fraction(0.0)
+        self.status.set_text("准备中…")
+        # polkit 提权执行后端
+        cmd = ["pkexec", BACKEND, "--selected", sel]
+        threading.Thread(target=self.worker, args=(cmd,), daemon=True).start()
+
+    def worker(self, cmd):
+        try:
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, bufsize=1)
+            for line in self.proc.stdout:
+                GLib.idle_add(self.on_line, line.rstrip("\n"))
+            rc = self.proc.wait()
+            GLib.idle_add(self.on_done, rc)
+        except Exception as e:
+            GLib.idle_add(self.on_line, "启动失败：%s" % e)
+            GLib.idle_add(self.on_done, 1)
+
+    def on_line(self, line):
+        self.append(line)
+        if line.startswith("PROGRESS:"):
+            try:
+                _, pct, text = line.split(":", 2)
+                self.pb.set_fraction(min(1.0, int(pct) / 100.0))
+                self.status.set_text(text)
+                self.append("   " + text)
+            except Exception:
+                pass
+        return False
+
+    def on_done(self, rc):
+        self.pb.set_fraction(1.0)
+        if rc == 0:
+            self.ok = True
+            self.status.set_text("驱动匹配完成，日志：/var/log/mintui-driver.log")
+            self.btn_skip.set_label("关闭")
+            self.btn_skip.set_sensitive(True)
+            self.btn_start.set_visible(False)
+        else:
+            self.status.set_text("没有全部完成，可稍后重试（看日志找原因）")
+            self.btn_start.set_sensitive(True)
+            self.btn_skip.set_sensitive(True)
+        return False
+
+    def on_destroy(self, *a):
+        Gtk.main_quit()
+
+
+def main():
+    auto = "--auto" in sys.argv
+    if auto:
+        if not os.path.exists(ENABLED):
+            return
+        if os.path.exists(DONE):
+            return
+    DriverGUI(auto=auto)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

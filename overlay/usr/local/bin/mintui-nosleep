@@ -1,0 +1,24 @@
+#!/bin/sh
+# 仅 live 环境：关闭自动熄屏与空闲挂起。
+# 装到硬盘的系统里不做任何覆盖，交回 GNOME / systemd-logind 默认行为，
+# 合盖睡眠、空闲熄屏都按系统自己的设置走。
+[ -e /etc/mintui-live ] || exit 0
+
+for kv in \
+ "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing" \
+ "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type nothing" \
+ "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0" \
+ "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0" \
+ "org.gnome.desktop.session idle-delay 0" \
+ "org.gnome.desktop.session lock-delay 0" ; do
+  set -- $kv
+  gsettings set "$1" "$2" "$3" 2>/dev/null || true
+done
+
+# live 会话不锁屏（没有用户密码，锁了只能干瞪眼）
+gsettings set org.gnome.desktop.screensaver lock-enabled false 2>/dev/null || true
+gsettings set org.gnome.desktop.screensaver idle-activation-enabled false 2>/dev/null || true
+
+# X11 光标：live 里也别再是十字叉
+command -v xsetroot >/dev/null 2>&1 && xsetroot -cursor_name left_ptr 2>/dev/null || true
+exit 0

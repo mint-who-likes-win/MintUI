@@ -1,0 +1,21 @@
+#!/bin/sh
+# 给所有普通用户设置 MintUI 头像（安装结束时执行一次，首次开机再执行一次）
+ICON=/usr/share/pixmaps/faces/mintui.png
+[ -f "$ICON" ] || exit 0
+D=/var/lib/AccountsService/users
+mkdir -p "$D"
+for h in /home/*; do
+    [ -d "$h" ] || continue
+    u=$(basename "$h")
+    case "$u" in lost+found|\*) continue ;; esac
+    id "$u" >/dev/null 2>&1 || continue
+    f="$D/$u"
+    if [ -f "$f" ]; then
+        grep -q '^\[User\]' "$f" || printf '[User]\n' >> "$f"
+        sed -i '/^Icon=/d' "$f"
+        sed -i "/^\[User\]/a Icon=$ICON" "$f"
+    else
+        printf '[User]\nIcon=%s\nSystemAccount=false\n' "$ICON" > "$f"
+    fi
+done
+exit 0

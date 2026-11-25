@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+"""MintUI AI 启动入口。"""
+import os
+import sys
+
+for p in ("/usr/lib/mintui", "/opt/MintUI"):
+    if os.path.isdir(os.path.join(p, "mintui_ai")) and p not in sys.path:
+        sys.path.insert(0, p)
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from mintui_ai.ui import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

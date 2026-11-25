@@ -1,0 +1,21 @@
+[Unit]
+Description=MintUI diagnostic mode (auto recovery console)
+ConditionKernelCommandLine=mintui.diag=1
+After=systemd-user-sessions.service dbus.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+Wants=dbus.service
+
+[Service]
+Type=simple
+TTYPath=/dev/tty1
+TTYReset=no
+TTYVHangup=no
+StandardInput=tty
+StandardOutput=journal
+ExecStart=/usr/local/bin/mintui-diag
+Restart=no
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

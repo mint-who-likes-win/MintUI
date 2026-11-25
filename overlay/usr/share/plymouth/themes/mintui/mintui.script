@@ -1,0 +1,125 @@
+// MintUI 开机画面
+// 深薄荷底 + 薄荷叶（呼吸）+ 环绕光点 + MintUI 字标 + 进度条
+
+bg_image = Image("bg.png");
+bg_sprite = Sprite(bg_image);
+bg_sprite.SetX(Window.GetWidth() / 2 - bg_image.GetWidth() / 2);
+bg_sprite.SetY(Window.GetHeight() / 2 - bg_image.GetHeight() / 2);
+bg_sprite.SetZ(-100);
+
+logo_image = Image("logo.png");
+logo_sprite = Sprite(logo_image);
+logo_sprite.SetZ(10);
+
+wordmark_image = Image("wordmark.png");
+wordmark_sprite = Sprite(wordmark_image);
+wordmark_sprite.SetZ(20);
+
+dot_image = Image("dot.png");
+dot0 = Sprite(dot_image);
+dot1 = Sprite(dot_image);
+dot2 = Sprite(dot_image);
+dot3 = Sprite(dot_image);
+dot4 = Sprite(dot_image);
+dot5 = Sprite(dot_image);
+dot6 = Sprite(dot_image);
+dot7 = Sprite(dot_image);
+dot0.SetZ(15);
+dot1.SetZ(15);
+dot2.SetZ(15);
+dot3.SetZ(15);
+dot4.SetZ(15);
+dot5.SetZ(15);
+dot6.SetZ(15);
+dot7.SetZ(15);
+
+BAR_W = 380;
+BAR_H = 6;
+
+trough = Sprite();
+trough.SetColor(1, 1, 1, 0.10);
+trough.SetWidth(BAR_W);
+trough.SetHeight(BAR_H);
+trough.SetZ(30);
+
+fill = Sprite();
+fill.SetColor(0.58, 0.88, 0.74, 0.95);
+fill.SetWidth(0);
+fill.SetHeight(BAR_H);
+fill.SetZ(31);
+
+progress = 0.0;
+fake = 0.0;
+phase = 0.0;
+tick = 0;
+
+// 布局：叶子居中偏上，字标在下，进度条更下
+fun layout() {
+    cx = Window.GetWidth() / 2;
+    cy = Window.GetHeight() / 2;
+
+    logo_sprite.SetX(cx - logo_image.GetWidth() / 2);
+    logo_sprite.SetY(cy - logo_image.GetHeight() / 2 - 120);
+
+    wordmark_sprite.SetX(cx - wordmark_image.GetWidth() / 2);
+    wordmark_sprite.SetY(cy + 100);
+
+    trough.SetX(cx - BAR_W / 2);
+    trough.SetY(cy + 226);
+    fill.SetX(cx - BAR_W / 2);
+    fill.SetY(cy + 226);
+}
+
+layout();
+
+fun place_dot(sprite, angle, radius, center_x, center_y, phase_value) {
+    sprite.SetX(center_x + radius * Math.Cos(angle) - 8);
+    sprite.SetY(center_y + radius * 0.52 * Math.Sin(angle) - 8);
+    sprite.SetOpacity(0.30 + 0.55 * (0.5 + 0.5 * Math.Sin(phase_value + angle * 2)));
+}
+
+fun refresh_callback() {
+    tick = tick + 1;
+    phase = phase + 0.055;
+
+    pulse = 0.80 + 0.20 * Math.Sin(phase);
+    logo_sprite.SetOpacity(pulse);
+
+    cx = Window.GetWidth() / 2;
+    cy = Window.GetHeight() / 2 - 120;
+    R = 166;
+
+    place_dot(dot0, phase, R, cx, cy, phase);
+    place_dot(dot1, phase + 0.785, R, cx, cy, phase);
+    place_dot(dot2, phase + 1.570, R, cx, cy, phase);
+    place_dot(dot3, phase + 2.355, R, cx, cy, phase);
+    place_dot(dot4, phase + 3.140, R, cx, cy, phase);
+    place_dot(dot5, phase + 3.925, R, cx, cy, phase);
+    place_dot(dot6, phase + 4.710, R, cx, cy, phase);
+    place_dot(dot7, phase + 5.495, R, cx, cy, phase);
+
+    if (progress < 0.01) {
+        if (tick % 18 == 0) {
+            fake = fake + 0.012;
+            if (fake > 0.92) { fake = 0.92; }
+        }
+        w = BAR_W * fake;
+    } else {
+        w = BAR_W * progress;
+    }
+    if (w > BAR_W) { w = BAR_W; }
+    fill.SetWidth(w);
+}
+
+Plymouth.SetRefreshFunction(refresh_callback);
+
+fun boot_progress_callback(duration, progress_pct) {
+    progress = progress_pct;
+}
+
+Plymouth.SetBootProgressFunction(boot_progress_callback);
+
+fun message_callback(text) {
+}
+
+Plymouth.SetMessageFunction(message_callback);

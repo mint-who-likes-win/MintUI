@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""MintUI 恢复台（图形）。
+
+诊断模式的图形外壳：不用碰命令行也能自检、联网、让 AI 诊断并修、从 U 盘
+全量恢复、开浏览器查资料、拖文件、开 root 终端。
+
+硬规矩：
+  * 界面中文，靠 Noto Sans CJK，不用控制台字体（VGA 控制台没有 CJK 字形）。
+  * AI 有总时间盒（默认 40 分钟）。到点无条件杀进程、禁止再发，直接送进恢复台。
+    用户可以在中途用中文反驳、纠正 AI，但时间盒不由任何一方延长。
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GLib, Gtk, Pango
+
+APP = "MintUI 恢复台"
+AI_BUDGET_SEC = 40 * 60          # 硬时间盒：40 分钟
+AI_ENDPOINT = "https://text.pollinations.ai/"
+AI_SYSTEM = (
+    "你是运行在 MintUI 诊断模式里的 Linux 救援助手，面对一台反复启动失败、"
+    "已经掉进恢复台的机器。你有 root 权限。\n"
+    "回答要求：先用中文说清最可能的故障原因（按概率排序，最多三条），"
+    "再给出最小改动的修复步骤。\n"
+    "需要真正执行的命令必须单独放在 <CMD></CMD> 里，一条一个标签，不要解释套话。"
+    "不确定就直说不知道，不要编。"
+)
+
+def _trim_msgs(msgs, keep=10, chars=14000):
+    """端点上下文小，只留系统提示 + 最近若干条，且总量封顶。"""
+    head = msgs[:1]
+    tail = list(msgs[1:])[-keep:]
+    while len(tail) > 1 and sum(len(m.get("content") or "") for m in tail) > chars:
+        tail.pop(0)
+    return head + tail
+
+
+CSS = b"""
+window { background: #f3faf7; }
+.side { background: #e8f5ef; }
+.brand { color: #1f8a63; font-weight: 700; font-size: 22px; }
+.nav button { border: none; border-radius: 10px; padding: 10px 14px;
+              background: transparent; color: #23483a; font-size: 15px; }
+.nav button:checked { background: #cdeee0; color: #12563c; font-weight: 600; }
+h1 { font-size: 20px; font-weight: 700; color: #1c3a2e; }
+.sub { color: #5b7a6d; font-size: 13px; }
+card { background: #ffffff; border-radius: 12px; padding: 14px; }
+.btn { border-radius: 9px; padding: 8px 16px; background: #e9f3ee; color: #1c3a2e; }
+.btn-main { background: #2f9e73; color: white; font-weight: 600; }
+.btn-danger { background: #e05c4b; color: white; font-weight: 600; }
+.mono { font-family: monospace; font-size: 13px; }
+.timer { font-weight: 700; font-size: 16px; color: #1f8a63; }
+.timer.warn { color: #d98600; }
+.timer.dead { color: #c0392b; }
+"""
+
+
+def run(cmd, timeout=25, cwd=None, env=None):
+    """跑一条命令，永不抛异常。"""
+    try:
+        p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True,
+                           text=True, timeout=timeout, cwd=cwd, env=env)
+        return (p.stdout or "") + (p.stderr or "")
+    except Exception as e:
+        return "命令执行失败：%s" % e
+
+
+def wrap(t, lines=6):
+    lab = Gtk.Label(label=t)
+    lab.set_xalign(0)
+    lab.set_line_wrap(True)
+    lab.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if lines:
+        lab.set_max_lines_visible(lines)
+    return lab
+
+
+class RecoveryApp(Gtk.Window):
+    def __init__(self):
+        super().__init__(title=APP)
+        self.set_default_size(1280, 800)
+        self.fullscreen()
+        self.set_position(Gtk.WindowPosition.CENTER)
+
+        self.ai_msgs = [{"role": "system", "content": AI_SYSTEM}]
+        self.ai_deadline = None
+        self.ai_proc = None
+        self.ai_closed = False
+        self.ai_busy = False
+        self.last_cmds = []
+        self.wifi_list = []
+
+        style = Gtk.CssProvider()
+        style.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        self.add(root)
+
+        # ---------- 左侧导航 ----------
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        side.get_style_context().add_class("side")
+        side.set_size_request(220, -1)
+        side.set_margin_top(18)
+        side.set_margin_bottom(18)
+        side.set_margin_start(14)
+        side.set_margin_end(14)
+        root.pack_start(side, False, False, 0)
+
+        brand = Gtk.Label(label="MintUI")
+        brand.get_style_context().add_class("brand")
+        brand.set_xalign(0)
+        side.pack_start(brand, False, False, 0)
+        t = Gtk.Label(label="恢复台 · 诊断模式")
+        t.get_style_context().add_class("sub")
+        t.set_xalign(0)
+        side.pack_start(t, False, False, 4)
+
+        self.nav = {}
+        navbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        navbox.get_style_context().add_class("nav")
+        side.pack_start(navbox, False, False, 14)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        root.pack_start(self.stack, True, True, 0)
+
+        for key, label, builder in [
+            ("overview", "系统状态", self._page_overview),
+            ("network", "网络连接", self._page_network),
+            ("ai", "AI 诊断修复", self._page_ai),
+            ("restore", "U 盘恢复", self._page_restore),
+            ("tools", "工具", self._page_tools),
+        ]:
+            page = builder()
+            self.stack.add_named(page, key)
+            b = Gtk.ToggleButton(label=label)
+            b.set_relief(Gtk.ReliefStyle.NONE)
+            b.connect("clicked", self._on_nav, key)
+            navbox.pack_start(b, False, False, 0)
+            self.nav[key] = b
+
+        self.nav["overview"].set_active(True)
+        self.show_all()
+        self.connect("destroy", Gtk.main_quit)
+
+        # 定时器：AI 倒计时 + 状态刷新
+        self._tick_id = GLib.timeout_add(1000, self._tick)
+        GLib.idle_add(self._refresh_status)
+
+    # ---------- 导航 ----------
+    def _on_nav(self, btn, key):
+        for k, b in self.nav.items():
+            b.set_active(k == key)
+        self.stack.set_visible_child_name(key)
+
+    def _frame(self, title, subtitle):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(24); box.set_margin_bottom(24)
+        box.set_margin_start(28); box.set_margin_end(28)
+        h = Gtk.Label(label=title); h.get_style_context().add_class("h1")
+        h.set_xalign(0)
+        box.pack_start(h, False, False, 0)
+        if subtitle:
+            s = Gtk.Label(label=subtitle); s.get_style_context().add_class("sub")
+            s.set_xalign(0); s.set_line_wrap(True)
+            box.pack_start(s, False, False, 0)
+        return box
+
+    def _scrolled(self, child, h=220):
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        sw.set_min_content_height(h)
+        sw.add(child)
+        return sw
+
+    def _card(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.get_style_context().add_class("card")
+        return box
+
+    # ---------- 概览 ----------
+    def _page_overview(self):
+        box = self._frame("系统状态", "开机连续失败，系统自动切到这里。先看清楚哪儿坏了。")
+        card = self._card()
+        self.ov_summary = Gtk.Label(label="正在自检…")
+        self.ov_summary.set_xalign(0)
+        self.ov_summary.set_line_wrap(True)
+        card.pack_start(self.ov_summary, False, False, 0)
+        box.pack_start(card, False, False, 0)
+
+        card2 = self._card()
+        hdr = Gtk.Label(label="上次开机的错误（journal）")
+        hdr.get_style_context().add_class("sub")
+        hdr.set_xalign(0)
+        card2.pack_start(hdr, False, False, 0)
+        self.ov_log = Gtk.TextView()
+        self.ov_log.set_editable(False)
+        self.ov_log.set_monospace(True)
+        card2.pack_start(self._scrolled(self.ov_log, 260), True, True, 0)
+        box.pack_start(card2, True, True, 0)
+
+        bar = Gtk.Box(spacing=8)
+        b1 = Gtk.Button(label="重新自检")
+        b1.get_style_context().add_class("btn")
+        b1.connect("clicked", lambda *a: self._refresh_status(force=True))
+        bar.pack_start(b1, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+        return box
+
+    def _refresh_status(self, force=False, *a):
+        def work():
+            info = {}
+            info["kernel"] = run("uname -r").strip()
+            info["root"] = run("sh -c 'findmnt -no SOURCE,TARGET,FSTYPE / 2>/dev/null || grep -m1 \" / \" /etc/mtab'", 8).strip()
+            info["boot"] = run("sh -c 'ls /boot/vmlinuz-* /boot/initrd.img-* 2>/dev/null'", 8).strip()
+            info["failed"] = run("systemctl --failed --no-pager", 15).strip()
+            info["prev"] = run("journalctl -b -1 -p err --no-pager", 20)
+            info["disks"] = run("lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT", 8)
+            info["net"] = "有线/无线未连接"
+            for i in run("ip -o link show", 6).splitlines():
+                if "state UP" in i:
+                    nm = i.split(":")[1].strip().split("@")[0]
+                    a = run("ip -4 -o addr show dev %s" % nm, 6).strip()
+                    if "inet " in a:
+                        info["net"] = "已联网：" + a.split("inet ")[1].split()[0]
+                        break
+            GLib.idle_add(self._apply_status, info)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_status(self, info):
+        failed = [l for l in info["failed"].splitlines() if l.strip() and "loaded units" not in l]
+        summary = (
+            "内核 %s\n根分区 %s\n启动文件 %s\n网络 %s\n失败的服务：%s"
+            % (info["kernel"], info["root"] or "未知",
+               "齐" if "vmlinuz" in info["boot"] and "initrd" in info["boot"] else "缺（可能引导失败）",
+               info["net"],
+               ("%s（%d 个）" % ("、".join(f.split()[0] for f in failed[:6]), len(failed))) if failed else "无")
+        )
+        self.ov_summary.set_text(summary)
+        buf = self.ov_log.get_buffer()
+        txt = info["prev"].strip() or "（本次没有记录到上一次开机的错误）"
+        buf.set_text(txt[-6000:])
+        self._net_badge.set_text("网络：" + info["net"])
+        return False
+
+    # ---------- 网络 ----------
+    def _page_network(self):
+        box = self._frame("网络连接", "AI 诊断要先联网。有线优先；要换 WiFi 就在下面选。")
+        self._net_badge = Gtk.Label(label="网络：检测中…")
+        self._net_badge.set_xalign(0)
+        box.pack_start(self._net_badge, False, False, 0)
+
+        card = self._card()
+        row = Gtk.Box(spacing=8)
+        self.wifi_model = Gtk.ListStore(str, str)
+        self.wifi_view = Gtk.TreeView(model=self.wifi_model)
+        for i, (t, w) in enumerate([("网络", 380), ("安全", 120)]):
+            r = Gtk.CellRendererText()
+            col = Gtk.TreeViewColumn(t, r, text=i)
+            col.set_fixed_width(w)
+            self.wifi_view.append_column(col)
+        sel = self.wifi_view.get_selection()
+        sel.connect("changed", self._on_wifi_pick)
+        card.pack_start(self._scrolled(self.wifi_view, 200), True, True, 0)
+        box.pack_start(card, True, True, 0)
+
+        card2 = self._card()
+        r2 = Gtk.Box(spacing=8)
+        self.ssid_entry = Gtk.Entry()
+        self.ssid_entry.set_placeholder_text("WiFi 名称")
+        self.pwd_entry = Gtk.Entry()
+        self.pwd_entry.set_placeholder_text("密码（开放网络留空）")
+        self.pwd_entry.set_visibility(False)
+        r2.pack_start(self.ssid_entry, True, True, 0)
+        r2.pack_start(self.pwd_entry, True, True, 0)
+        card2.pack_start(r2, False, False, 0)
+
+        r3 = Gtk.Box(spacing=8)
+        b1 = Gtk.Button(label="扫描 WiFi")
+        b1.get_style_context().add_class("btn")
+        b1.connect("clicked", self._do_scan)
+        b2 = Gtk.Button(label="连接")
+        b2.get_style_context().add_class("btn-main")
+        b2.connect("clicked", self._do_join)
+        b3 = Gtk.Button(label="有线自动获取 IP")
+        b3.get_style_context().add_class("btn")
+        b3.connect("clicked", self._do_wired)
+        for b in (b1, b2, b3):
+            r3.pack_start(b, False, False, 0)
+        card2.pack_start(r3, False, False, 0)
+        self.net_msg = Gtk.Label(label="")
+        self.net_msg.set_xalign(0)
+        self.net_msg.set_line_wrap(True)
+        card2.pack_start(self.net_msg, False, False, 0)
+        box.pack_start(card2, False, False, 0)
+        return box
+
+    def _on_wifi_pick(self, sel):
+        m, it = sel.get_selected()
+        if it:
+            self.ssid_entry.set_text(m[it][0])
+
+    def _do_scan(self, *a):
+        self.net_msg.set_text("正在扫描…")
+        def work():
+            out = run("sh -c 'for i in $(ls /sys/class/net | grep ^wl); do "
+                      "ip link set $i up; iw dev $i scan 2>/dev/null; done'", 40)
+            nets, seen = [], set()
+            ssid = ""
+            for line in out.splitlines():
+                s = line.strip()
+                if s.startswith("SSID:"):
+                    ssid = s[5:].strip()
+                elif s.startswith("RSN:") or s.startswith("WPA:"):
+                    if ssid and ssid not in seen:
+                        seen.add(ssid); nets.append((ssid, "加密"))
+            for s in nets:
+                pass
+            # 无 iw 时的兜底
+            if not nets:
+                for line in run("nmcli -f SSID,SECURITY dev wifi list", 30).splitlines()[1:]:
+                    parts = line.split()
+                    if parts:
+                        seen.add(parts[0]); nets.append((parts[0], parts[-1] if len(parts) > 1 else ""))
+            GLib.idle_add(self._fill_wifi, nets)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fill_wifi(self, nets):
+        self.wifi_model.clear()
+        for s, sec in nets:
+            self.wifi_model.append([s, sec])
+        self.net_msg.set_text("扫到 %d 个网络，点一个填到左边，再输密码。" % len(nets))
+        return False
+
+    def _do_join(self, *a):
+        ssid = self.ssid_entry.get_text().strip()
+        psk = self.pwd_entry.get_text()
+        if not ssid:
+            self.net_msg.set_text("先选或输入 WiFi 名称。"); return
+        self.net_msg.set_text("正在连接 %s …" % ssid)
+        def work():
+            net = run("sh -c 'ls /sys/class/net | grep ^wl | head -1'", 6).strip()
+            if not net:
+                GLib.idle_add(self.net_msg.set_text, "没找到无线网卡。")
+                return
+            conf = "/run/mintui/wpa-recovery.conf"
+            os.makedirs("/run/mintui", exist_ok=True)
+            open(conf, "w").write("ctrl_interface=/run/wpa_supplicant\nupdate_config=0\n")
+            run("pkill -f wpa_supplicant", 10)
+            run(["wpa_supplicant", "-B", "-i", net, "-c", conf], 20)
+            time.sleep(2)
+            run(["wpa_cli", "-i", net, "add_network"], 10)
+            run(["wpa_cli", "-i", net, "set_network", "0", "ssid", '"%s"' % ssid], 10)
+            if psk:
+                run(["wpa_cli", "-i", net, "set_network", "0", "psk", '"%s"' % psk], 10)
+            else:
+                run(["wpa_cli", "-i", net, "set_network", "0", "key_mgmt", "NONE"], 10)
+            run(["wpa_cli", "-i", net, "enable_network", "0"], 10)
+            run(["wpa_cli", "-i", net, "select_network", "0"], 10)
+            run(["dhclient", "-1", "-q", net], 30)
+            ok = "1 received" in run("ping -c1 -W2 223.5.5.5", 8)
+            msg = "已连接：%s" % ssid if ok else "连接失败，检查密码或换个网络。"
+            GLib.idle_add(self.net_msg.set_text, msg)
+            GLib.idle_add(self._refresh_status)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _do_wired(self, *a):
+        self.net_msg.set_text("正在尝试有线…")
+        def work():
+            for net in run("sh -c 'ls /sys/class/net | grep -v -e lo -e wl'", 6).split():
+                run(["ip", "link", "set", net, "up"], 8)
+                run(["dhclient", "-1", "-q", net], 20)
+            ok = "1 received" in run("ping -c1 -W2 223.5.5.5", 8)
+            GLib.idle_add(self.net_msg.set_text, "有线已连通" if ok else "有线没连上，试 WiFi。")
+            GLib.idle_add(self._refresh_status)
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- AI ----------
+    def _page_ai(self):
+        box = self._frame("AI 诊断修复",
+                          "内置免费免注册端点，默认有 root 权限。你可以随时用中文反驳或纠正它；"
+                          "但时间盒是硬的，到点就关，谁说都没用。")
+        top = Gtk.Box(spacing=10)
+        self.ai_timer = Gtk.Label(label="剩余 40:00")
+        self.ai_timer.get_style_context().add_class("timer")
+        top.pack_start(self.ai_timer, False, False, 0)
+        self.ai_state = Gtk.Label(label="尚未开始")
+        self.ai_state.get_style_context().add_class("sub")
+        top.pack_start(self.ai_state, False, False, 0)
+        box.pack_start(top, False, False, 0)
+
+        card = self._card()
+        self.ai_view = Gtk.TextView()
+        self.ai_view.set_editable(False)
+        self.ai_view.set_cursor_visible(False)
+        self.ai_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.ai_view.set_left_margin(8); self.ai_view.set_right_margin(8)
+        card.pack_start(self._scrolled(self.ai_view, 380), True, True, 0)
+        box.pack_start(card, True, True, 0)
+
+        inp = Gtk.Box(spacing=8)
+        self.ai_input = Gtk.Entry()
+        self.ai_input.set_placeholder_text("用中文说，比如“不对，/boot 是空的，先查一下 fstab”")
+        self.ai_input.connect("activate", self._ai_send)
+        inp.pack_start(self.ai_input, True, True, 0)
+        bs = Gtk.Button(label="发送")
+        bs.get_style_context().add_class("btn-main")
+        bs.connect("clicked", self._ai_send)
+        inp.pack_start(bs, False, False, 0)
+        box.pack_start(inp, False, False, 0)
+
+        row = Gtk.Box(spacing=8)
+        b1 = Gtk.Button(label="AI 自己动手诊断")
+        b1.get_style_context().add_class("btn-main")
+        b1.connect("clicked", self._ai_start)
+        b2 = Gtk.Button(label="执行它给的最后一条命令")
+        b2.get_style_context().add_class("btn")
+        b2.connect("clicked", self._ai_run_cmd)
+        b3 = Gtk.Button(label="立即结束 AI")
+        b3.get_style_context().add_class("btn-danger")
+        b3.connect("clicked", lambda *a: self._ai_close("你手动结束了 AI"))
+        for b in (b1, b2, b3):
+            row.pack_start(b, False, False, 0)
+        box.pack_start(row, False, False, 0)
+
+        note = Gtk.Label(label="AI 可能不太完善，修坏系统自己负责。")
+        note.get_style_context().add_class("sub")
+        note.set_xalign(0)
+        box.pack_start(note, False, False, 0)
+        return box
+
+    def _ai_append(self, who, text):
+        buf = self.ai_view.get_buffer()
+        tag = buf.create_tag(who)
+        buf.get_end_iter()
+        buf.insert(buf.get_end_iter(), "\n【%s】\n%s\n" % (who, text))
+        end = buf.get_end_iter()
+        buf.place_cursor(end)
+        self.ai_view.scroll_to_mark(buf.get_insert(), 0.0, False, 0, 0)
+
+    def _ai_start(self, *a):
+        if self.ai_closed:
+            self.ai_state.set_text("AI 已经关闭，本轮不能再叫它。重启进诊断模式可从零开始。")
+            return
+        if self.ai_deadline is None:
+            self.ai_deadline = time.time() + AI_BUDGET_SEC
+        self._ai_append("系统", "自检报告如下，请判断修哪里。")
+        report = run("journalctl -b -1 -p err --no-pager | tail -40", 20)
+        report += "\n" + run("findmnt -no SOURCE,TARGET,FSTYPE /", 8)
+        report += "\n" + run("sh -c 'ls -l /boot 2>/dev/null | head -12'", 8)
+        self.ai_msgs.append({"role": "user", "content": "自检报告：\n" + report[:4000]})
+        self._ai_send(None, prefill=True)
+
+    def _ai_send(self, *a, **kw):
+        if self.ai_closed:
+            self.ai_state.set_text("AI 已经关闭，不能再发消息。")
+            return
+        if self.ai_busy:
+            self.ai_state.set_text("上一条还在等回复…")
+            return
+        if not kw.get("prefill"):
+            text = self.ai_input.get_text().strip()
+            if not text:
+                return
+            self.ai_input.set_text("")
+            self.ai_msgs.append({"role": "user", "content": text})
+            self._ai_append("你", text)
+
+        if self.ai_deadline is None:
+            self.ai_deadline = time.time() + AI_BUDGET_SEC
+        self.ai_busy = True
+        self.ai_state.set_text("请求中…")
+
+        msgs = list(self.ai_msgs)
+
+        def work():
+            payload = json.dumps({"model": "openai", "messages": _trim_msgs(msgs)})
+            body, err, code = "", "", 0
+            for attempt in range(3):
+                try:
+                    self.ai_proc = subprocess.Popen(
+                        ["curl", "-sS", "--max-time", "70", "-w", "\n__HTTP__%{http_code}",
+                         "-X", "POST", AI_ENDPOINT,
+                         "-H", "Content-Type: application/json",
+                         "-H", "Accept: text/plain", "--data-binary", "@-"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True)
+                    out, err = self.ai_proc.communicate(payload, timeout=80)
+                except Exception as e:
+                    out, err = "", str(e)
+                body, code = out, 0
+                if "__HTTP__" in out:
+                    body, _, c = out.rpartition("__HTTP__")
+                    try:
+                        code = int(c.strip())
+                    except ValueError:
+                        code = 0
+                if code == 429 and attempt < 2:
+                    wait = 20
+                    m = re.search(r"retry-after[:=]\s*(\d+)", err or "", re.I)
+                    if m:
+                        wait = max(5, min(int(m.group(1)), 60))
+                    GLib.idle_add(self.ai_state.set_text,
+                                  "被限流，等 %d 秒再试（第 %d 次）" % (wait, attempt + 1))
+                    time.sleep(wait)
+                    continue
+                break
+            if code and code != 200:
+                GLib.idle_add(self._ai_reply, "", "HTTP %d" % code)
+                return
+            GLib.idle_add(self._ai_reply, body.strip(), err.strip())
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ai_reply(self, out, err):
+        self.ai_busy = False
+        if self.ai_closed:
+            return
+        if not out:
+            self._ai_append("系统", "端点没有回应（网络或服务问题）：%s" % (err or "空响应"))
+            self.ai_state.set_text("本轮没答案")
+            return
+        self.ai_msgs.append({"role": "assistant", "content": out})
+        self._ai_append("AI", out)
+        cmds = re.findall(r"<CMD>(.*?)</CMD>", out, re.S)
+        self.last_cmds = [c.strip() for c in cmds if c.strip()]
+        self.ai_state.set_text("回复完成，给出 %d 条可执行命令" % len(self.last_cmds))
+
+    def _ai_run_cmd(self, *a):
+        if self.ai_closed:
+            self.ai_state.set_text("AI 已关闭。"); return
+        if not self.last_cmds:
+            self.ai_state.set_text("它这次没给可执行命令。"); return
+        cmd = self.last_cmds[-1]
+        self._ai_append("系统", "执行：%s" % cmd)
+        def work():
+            out = run(cmd, 300)
+            GLib.idle_add(self._ai_append, "执行结果", out[-3000:] or "（无输出）")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ai_close(self, why):
+        if self.ai_closed:
+            return
+        self.ai_closed = True
+        try:
+            if self.ai_proc and self.ai_proc.poll() is None:
+                self.ai_proc.kill()
+        except Exception:
+            pass
+        self.ai_state.set_text("AI 已关闭：" + why)
+        self.ai_timer.set_text("已关闭")
+        self.ai_timer.get_style_context().add_class("dead")
+        self._ai_append("系统", "AI 进程已终止。%s。请用下面的恢复台处理。" % why)
+        self.nav["restore"].set_active(True)
+        self._on_nav(None, "restore")
+
+    def _tick(self):
+        if self.ai_deadline and not self.ai_closed:
+            left = int(self.ai_deadline - time.time())
+            if left <= 0:
+                self._ai_close("时间盒用完（40 分钟），强制关闭")
+                return True
+            self.ai_timer.set_text("剩余 %02d:%02d" % (left // 60, left % 60))
+            ctx = self.ai_timer.get_style_context()
+            if left <= 300:
+                ctx.add_class("warn")
+            if left <= 0:
+                ctx.add_class("dead")
+        return True
+
+    # ---------- 恢复 ----------
+    def _page_restore(self):
+        box = self._frame("U 盘恢复",
+                          "只认全量包 .mintup。插上 U 盘，挑一个包，校验 sha256 通过才动系统。")
+        card = self._card()
+        self.pkg_model = Gtk.ListStore(str, str, str)
+        self.pkg_view = Gtk.TreeView(model=self.pkg_model)
+        for i, (t, w) in enumerate([("包", 520), ("大小", 120), ("路径", 400)]):
+            r = Gtk.CellRendererText()
+            col = Gtk.TreeViewColumn(t, r, text=i)
+            col.set_fixed_width(w)
+            self.pkg_view.append_column(col)
+        self.pkg_view.get_selection().connect("changed", self._on_pkg_pick)
+        card.pack_start(self._scrolled(self.pkg_view, 200), True, True, 0)
+        box.pack_start(card, True, True, 0)
+
+        row = Gtk.Box(spacing=8)
+        b1 = Gtk.Button(label="刷新 U 盘列表")
+        b1.get_style_context().add_class("btn")
+        b1.connect("clicked", self._scan_pkgs)
+        b2 = Gtk.Button(label="校验并全量恢复")
+        b2.get_style_context().add_class("btn-main")
+        b2.connect("clicked", self._do_restore)
+        b3 = Gtk.Button(label="打开系统升级界面")
+        b3.get_style_context().add_class("btn")
+        b3.connect("clicked", lambda *a: run("systemctl start mintui-upgrade.service", 15))
+        for b in (b1, b2, b3):
+            row.pack_start(b, False, False, 0)
+        box.pack_start(row, False, False, 0)
+
+        self.rst_msg = Gtk.Label(label="")
+        self.rst_msg.set_xalign(0); self.rst_msg.set_line_wrap(True)
+        box.pack_start(self.rst_msg, False, False, 0)
+        GLib.timeout_add(1500, self._scan_pkgs, None)
+        return box
+
+    def _scan_pkgs(self, *a):
+        self.rst_msg.set_text("正在找 U 盘…")
+        def work():
+            roots = []
+            for base in ("/run/media", "/media", "/mnt"):
+                if not os.path.isdir(base):
+                    continue
+                for name in os.listdir(base):
+                    p = os.path.join(base, name)
+                    if os.path.isdir(p):
+                        roots.append(p)
+                        for sub in os.listdir(p):
+                            q = os.path.join(p, sub)
+                            if os.path.isdir(q):
+                                roots.append(q)
+            found = []
+            for d in roots:
+                try:
+                    for f in os.listdir(d):
+                        if ".mintup" in f:
+                            fp = os.path.join(d, f)
+                            found.append((f, "%.0f MB" % (os.path.getsize(fp) / 1048576.0), fp))
+                except Exception:
+                    pass
+            GLib.idle_add(self._fill_pkgs, found)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fill_pkgs(self, found):
+        self.pkg_model.clear()
+        for f in found:
+            self.pkg_model.append(list(f))
+        self.rst_msg.set_text("找到 %d 个包。" % len(found) if found else
+                              "没找到 .mintup 包。插上装着完整包的 U 盘再刷新。")
+        return False
+
+    def _on_pkg_pick(self, sel):
+        m, it = sel.get_selected()
+        if it:
+            self._cur_pkg = m[it][2]
+
+    def _do_restore(self, *a):
+        p = getattr(self, "_cur_pkg", None)
+        if not p or not os.path.isfile(p):
+            self.rst_msg.set_text("先在上面选一个包。"); return
+        self.rst_msg.set_text("正在解包校验：%s" % os.path.basename(p))
+        def work():
+            stage = "/run/mintui/_pkg"
+            shutil.rmtree(stage, ignore_errors=True)
+            os.makedirs(stage, exist_ok=True)
+            r = run(["tar", "-xf", p, "-C", stage], 600)
+            sq = os.path.join(stage, "rootfs", "filesystem.squashfs")
+            if not os.path.isfile(sq):
+                GLib.idle_add(self.rst_msg.set_text, "包里没有 rootfs/filesystem.squashfs，不是合法包。")
+                return
+            want = ""
+            try:
+                mf = json.load(open(os.path.join(stage, "manifest.json")))
+                want = (mf.get("rootfs") or {}).get("sha256", "")
+            except Exception:
+                pass
+            if want:
+                got = run(["sha256sum", sq], 300).split()[0]
+                if got != want:
+                    GLib.idle_add(self.rst_msg.set_text,
+                                  "sha256 对不上，拒绝使用（可能坏了或被改过）。")
+                    return
+            GLib.idle_add(self.rst_msg.set_text, "校验通过，开始全量恢复…")
+            dst = "/var/lib/mintui/upgrade"
+            os.makedirs(dst, exist_ok=True)
+            try:
+                shutil.copyfile(sq, os.path.join(dst, "rootfs.squashfs"))
+            except Exception as e:
+                GLib.idle_add(self.rst_msg.set_text, "拷贝失败：%s" % e); return
+            open(os.path.join(dst, "request.json"), "w").write(
+                json.dumps({"kind": "upgrade-full", "from": "recovery-gui"}))
+            out = run(["env", "MINTUI_GUI=1", "/usr/local/bin/mintui-upgrade-mode"], 3600)
+            GLib.idle_add(self.rst_msg.set_text, "恢复流程结束：\n" + out[-1500:])
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- 工具 ----------
+    def _page_tools(self):
+        box = self._frame("工具",
+                          "浏览器查资料、文件管理器拖文件、终端自己上手。这些都以 root 跑。")
+        for label, desc, cmd in [
+            ("打开浏览器", "查驱动、查报错、下载镜像", ["firefox"]),
+            ("打开文件管理器", "把日志、备份拖出来或拖进去", ["pcmanfm", "/"]),
+            ("打开终端", "当你是 root 的普通终端", ["gnome-terminal"]),
+            ("root shell", "直接一个 root shell，别手滑", ["gnome-terminal", "--", "bash"]),
+        ]:
+            card = self._card()
+            h = Gtk.Label(label=label); h.set_xalign(0)
+            d = Gtk.Label(label=desc); d.get_style_context().add_class("sub"); d.set_xalign(0)
+            card.pack_start(h, False, False, 0)
+            card.pack_start(d, False, False, 0)
+            b = Gtk.Button(label="打开")
+            b.get_style_context().add_class("btn")
+            b.connect("clicked", lambda _b, c=cmd: self._launch(c))
+            card.pack_start(b, False, False, 0)
+            box.pack_start(card, False, False, 0)
+        return box
+
+    def _launch(self, cmd):
+        env = dict(os.environ)
+        env.setdefault("DISPLAY", ":0")
+        try:
+            subprocess.Popen(cmd, env=env, start_new_session=True)
+        except Exception as e:
+            self.rst_msg.set_text("启动失败：%s" % e)
+
+
+def main():
+    app = RecoveryApp()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

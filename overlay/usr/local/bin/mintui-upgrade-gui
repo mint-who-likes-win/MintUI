@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""MintUI 升级模式图形前端。
+
+在没有窗口管理器的裸 X 上运行，所以窗口位置与尺寸必须自己定死，
+否则就会像以前那样缩在左下角。
+进度由 /usr/local/bin/mintui-upgrade-mode 写进 /run/mintui-upgrade-state：
+    <percent>|<message>      正常进度
+    FAIL|<message>           中止，等待用户处理
+"""
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk, GLib, Pango
+
+STATE = "/run/mintui-upgrade-state"
+SCRIPT = "/usr/local/bin/mintui-upgrade-mode"
+LOG = "/run/mintui-upgrade.log"
+
+CSS = b"""
+#upwin { background-color: #0B1512; }
+#title { color: #E8F4EE; font-size: 30px; font-weight: bold; }
+#subtitle { color: #7E9A90; font-size: 13px; letter-spacing: 3px; }
+#pct { color: #63E2A8; font-size: 46px; font-weight: bold; }
+#stage { color: #CFDCE6; font-size: 16px; }
+#hint { color: #5C6F68; font-size: 11px; }
+#fail { color: #FF8A6B; font-size: 15px; }
+#pbar trough { min-height: 36px; border-radius: 8px; background-color: #14231E; }
+#pbar progress { min-height: 36px; border-radius: 8px; background-color: #63E2A8; }
+"""
+
+
+class UpgradeWindow(Gtk.Window):
+    def __init__(self):
+        Gtk.Window.__init__(self, type=Gtk.WindowType.TOPLEVEL)
+        self.set_title("MintUI System Upgrade")
+        self.set_name("upwin")
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_keep_above(True)
+
+        # 没有窗口管理器：位置和尺寸自己定
+        screen = Gdk.Screen.get_default()
+        w = screen.get_width()
+        h = screen.get_height()
+        self.move(0, 0)
+        self.set_default_size(w, h)
+        self.resize(w, h)
+        self.override_background_color(Gtk.StateFlags.NORMAL, Gdk.RGBA(0.043, 0.082, 0.071, 1.0))
+
+        box = Gtk.VBox(spacing=0)
+        box.set_margin_start(72)
+        box.set_margin_end(72)
+        box.set_margin_top(52)
+        box.set_margin_bottom(40)
+        self.add(box)
+
+        title = Gtk.Label(label="MintUI 1.0 Pro")
+        title.set_name("title")
+        title.set_xalign(0)
+        box.pack_start(title, False, False, 0)
+
+        subtitle = Gtk.Label(label="SYSTEM UPGRADE")
+        subtitle.set_name("subtitle")
+        subtitle.set_xalign(0)
+        box.pack_start(subtitle, False, False, 6)
+
+        box.pack_start(Gtk.Label(label=""), True, True, 0)
+
+        self.bar = Gtk.ProgressBar()
+        self.bar.set_name("pbar")
+        self.bar.set_show_text(False)
+        self.bar.set_fraction(0.0)
+        box.pack_start(self.bar, False, False, 0)
+
+        self.pct = Gtk.Label(label="0%")
+        self.pct.set_name("pct")
+        self.pct.set_xalign(0)
+        box.pack_start(self.pct, False, False, 8)
+
+        self.stage = Gtk.Label(label="Starting...")
+        self.stage.set_name("stage")
+        self.stage.set_xalign(0)
+        self.stage.set_ellipsize(Pango.EllipsizeMode.END)
+        self.stage.set_max_width_chars(70)
+        box.pack_start(self.stage, False, False, 2)
+
+        box.pack_start(Gtk.Label(label=""), True, True, 0)
+
+        self.fail_label = Gtk.Label(label="")
+        self.fail_label.set_name("fail")
+        self.fail_label.set_xalign(0)
+        self.fail_label.set_line_wrap(True)
+        box.pack_start(self.fail_label, False, False, 6)
+
+        self.btnbox = Gtk.HBox(spacing=12)
+        reboot = Gtk.Button(label="Reboot")
+        reboot.connect("clicked", self.on_reboot)
+        console = Gtk.Button(label="Console (Ctrl+Alt+F2)")
+        console.connect("clicked", self.on_console)
+        self.btnbox.pack_start(reboot, False, False, 0)
+        self.btnbox.pack_start(console, False, False, 0)
+        self.btnbox.set_no_show_all(True)
+        box.pack_start(self.btnbox, False, False, 10)
+
+        hint = Gtk.Label(label="Do not power off the machine during the upgrade.")
+        hint.set_name("hint")
+        hint.set_xalign(0)
+        box.pack_start(hint, False, False, 4)
+
+        self.show_all()
+        self.btnbox.hide()
+
+        env = dict(os.environ)
+        env["MINTUI_GUI"] = "1"
+        self.proc = subprocess.Popen([SCRIPT], env=env, cwd="/")
+        self.timeout_id = GLib.timeout_add(150, self.tick)
+
+    # ---------------- 状态轮询 ----------------
+    def tick(self):
+        try:
+            with open(STATE, "r", encoding="utf-8", errors="replace") as f:
+                raw = f.read().strip()
+        except Exception:
+            raw = ""
+        if raw:
+            head, _, msg = raw.partition("|")
+            if head == "FAIL":
+                self.show_failure(msg or "Upgrade aborted.")
+                return False
+            try:
+                p = float(head)
+            except ValueError:
+                p = 0.0
+            p = max(0.0, min(100.0, p))
+            self.bar.set_fraction(p / 100.0)
+            self.pct.set_text("%d%%" % int(p))
+            self.stage.set_text(msg)
+        if self.proc.poll() is not None:
+            if self.proc.returncode == 0:
+                self.bar.set_fraction(1.0)
+                self.pct.set_text("100%")
+                self.stage.set_text("Upgrade complete. Rebooting...")
+                GLib.timeout_add(1200, self.on_reboot)
+            else:
+                self.show_failure("Upgrade failed. See %s" % LOG)
+            return False
+        return True
+
+    def show_failure(self, msg):
+        self.fail_label.set_text(msg)
+        self.stage.set_text("Upgrade stopped")
+        self.btnbox.show_all()
+
+    def on_reboot(self, *args):
+        os.system("sync; systemctl reboot >/dev/null 2>&1 &")
+        return False
+
+    def on_console(self, *args):
+        os.system("systemctl start getty@tty2 >/dev/null 2>&1; chvt 2 >/dev/null 2>&1 &")
+        self.fail_label.set_text(self.fail_label.get_text() +
+                                 "\n\nConsole opened on tty2. Press Ctrl+Alt+F2, log in as root.")
+
+
+def main():
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    win = UpgradeWindow()
+    win.connect("destroy", Gtk.main_quit)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

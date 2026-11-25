@@ -1,0 +1,52 @@
+#!/bin/sh
+# 开机成功标记（第三版：写 + sync + 读回校验）
+#
+# 由 mintui-bootwatch 判定"系统真的起来了"之后调用。
+# 判据不依赖图形界面：只开 tty、卸掉桌面的机器一样能打上标记。
+#
+# 写失败必须留痕并且重试一次：grubenv 只读、磁盘满、文件损坏的时候
+# 如果静默失败，计数永远清不掉，一台好机器会被累积到 3 次送进诊断台。
+ENV=/boot/grub/grubenv
+
+stamp() {
+    if command -v grub-editenv >/dev/null 2>&1; then
+        grub-editenv "$ENV" set boot_success=1 boot_try=0 boot_pending=0 2>/dev/null
+    else
+        sed -i 's/^boot_success=.*/boot_success=1/' "$ENV" 2>/dev/null \
+        && sed -i 's/^boot_try=.*/boot_try=0/' "$ENV" 2>/dev/null \
+        && sed -i 's/^boot_pending=.*/boot_pending=0/' "$ENV" 2>/dev/null
+    fi
+}
+
+verified() {
+    if command -v grub-editenv >/dev/null 2>&1; then
+        grub-editenv "$ENV" list 2>/dev/null | grep -q '^boot_success=1$'
+    else
+        grep -q '^boot_success=1$' "$ENV" 2>/dev/null
+    fi
+}
+
+if [ ! -f "$ENV" ]; then
+    logger -t mintui-boot-ok "no grubenv at $ENV, nothing to do"
+    exit 0
+fi
+
+stamp
+sync
+if verified; then
+    logger -t mintui-boot-ok "success marker written and verified"
+    exit 0
+fi
+
+logger -t mintui-boot-ok "first write failed, retrying $ENV"
+sleep 1
+stamp
+sync
+if verified; then
+    logger -t mintui-boot-ok "success marker written on retry"
+else
+    logger -t mintui-boot-ok "FAILED to write success marker into $ENV"
+    echo "mintui-boot-ok: failed to write success marker" > /dev/kmsg 2>/dev/null || true
+fi
+
+exit 0

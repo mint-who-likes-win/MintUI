@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=MintUI
+Description=深薄荷启动画面
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/mintui
+ScriptFile=/usr/share/plymouth/themes/mintui/mintui.script

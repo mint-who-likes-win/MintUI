@@ -1,0 +1,12 @@
+[Unit]
+Description=MintUI no-DRM fallback notice
+ConditionPathExists=!/dev/dri/card0
+ConditionKernelCommandLine=!mintui.upgrade=1
+ConditionKernelCommandLine=!mintui.diag=1
+After=multi-user.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mintui-safegfx-notice
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

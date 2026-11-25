@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""mint-connect —— MintUI 连接组件（beta，仅终端）。
+
+  mint-connect                 查看已连接设备
+  mint-connect --status        实时状态
+  mint-connect --install X.mint
+  mint-connect --json          机器可读
+
+刻意不做的事：不建桌面入口、不开 TCP、不弹通知、不进启动器。
+"""
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(HERE)
+for p in (ROOT, os.path.join(ROOT, "lib", "mintui-desktop"),
+          os.path.join(ROOT, "usr", "lib", "mintui-desktop"),
+          os.path.join(ROOT, "share", "mintui-desktop"),
+          os.path.dirname(ROOT)):
+    if os.path.isdir(os.path.join(p, "mintlink")):
+        sys.path.insert(0, p)
+        break
+
+from mintlink import client  # noqa: E402
+
+BANNER = "MintLink · beta · 仅终端可见"
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="mint-connect", description=BANNER)
+    ap.add_argument("--status", action="store_true", help="拉一次实时状态")
+    ap.add_argument("--install", metavar="包", help="安装手机版 MintUI 包")
+    ap.add_argument("--json", action="store_true", help="输出原始 JSON")
+    ap.add_argument("--gui", action="store_true", help="打开面板（唯一 GUI 入口）")
+    ap.add_argument("--sock", help="覆盖 socket 路径（自测用）")
+    args = ap.parse_args()
+
+    if args.gui:
+        os.environ.setdefault("MINTLINK_SOCK", os.environ.get("MINTLINK_SOCK", ""))
+        from mintlink import gui_gtk
+        return gui_gtk.main()
+
+    try:
+        with client.Link(args.sock) as link:
+            if args.install:
+                res = link.install(args.install)
+                if args.json:
+                    print(json.dumps(res, ensure_ascii=False))
+                else:
+                    print("安装%s · %d 字节 · sha256 %s…" % (
+                        "成功" if res.get("verified") else "校验失败",
+                        res.get("size", 0) or 0, (res.get("sha256") or "")[:12]))
+                return 0 if res.get("verified") else 2
+
+            if args.status:
+                st = link.status()
+                print("\n" + BANNER + "\n")
+                for k, v in st.items():
+                    print("  %-8s %s" % (k, v))
+                return 0
+
+            info = link.info()
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False, indent=2))
+            else:
+                print("\n" + BANNER + "\n")
+                print(client.render_info(info))
+                print("\n  提示：mint-connect --status 看实时，--install 包名 装手机端")
+            return 0
+    except (ConnectionError, TimeoutError, ValueError) as exc:
+        print("未连接：%s" % exc, file=sys.stderr)
+        print("确认手机已开启 MintLink（KernelSU 模块 mintlink-ksu）", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

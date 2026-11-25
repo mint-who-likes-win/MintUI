@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""mint-flash —— MintUI 刷机助手：图形界面包装 adb / fastboot，含擦除与刷写确认。"""
+
+import os
+import shutil
+import subprocess
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+ACCENT = "#2FB585"
+DANGER = "#C0392B"
+
+PARTITIONS = ["boot", "init_boot", "recovery", "dtbo", "system", "vendor", "super"]
+
+
+def run(cmd, timeout=25):
+    """跑一条命令，返回 (退出码, 合并输出)。命令不存在时不抛异常。"""
+    if not shutil.which(cmd[0]):
+        return 127, f"未找到命令：{cmd[0]}"
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return result.returncode, (result.stdout + result.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return 124, f"超时：{' '.join(cmd)}"
+    except Exception as error:
+        return 1, str(error)
+
+
+class FlashWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="MintUI 刷机助手")
+        self.set_default_size(640, 560)
+        self.set_border_width(16)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add(outer)
+
+        title = Gtk.Label()
+        title.set_markup("<span size='18000' weight='bold'>刷机助手</span>")
+        title.set_xalign(0)
+        outer.pack_start(title, False, False, 0)
+
+        hint = Gtk.Label(label="先让手机进入 bootloader（fastboot）模式，再用下面的操作刷分区。"
+                               "误刷会变砖，操作前请备份。")
+        hint.set_xalign(0)
+        hint.set_line_wrap(True)
+        hint.set_max_width_chars(46)
+        outer.pack_start(hint, False, False, 0)
+
+        detect = Gtk.Button(label="检测设备")
+        detect.connect("clicked", lambda *_: self.detect())
+        outer.pack_start(detect, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        outer.pack_start(grid, False, False, 0)
+
+        grid.attach(Gtk.Label(label="分区"), 0, 0, 1, 1)
+        self.part = Gtk.ComboBoxText()
+        for name in PARTITIONS:
+            self.part.append_text(name)
+        self.part.set_active(0)
+        grid.attach(self.part, 1, 0, 1, 1)
+
+        grid.attach(Gtk.Label(label="镜像文件"), 0, 1, 1, 1)
+        self.file_button = Gtk.Button(label="选择 .img 文件")
+        self.file_button.connect("clicked", lambda *_: self.pick_file())
+        grid.attach(self.file_button, 1, 1, 1, 1)
+
+        self.confirm = Gtk.CheckButton(label="我确认：该镜像与此分区匹配，刷错由我自己负责")
+        self.confirm.connect("toggled", lambda *_: self.refresh())
+        grid.attach(self.confirm, 0, 2, 2, 1)
+
+        actions = Gtk.Box(spacing=8)
+        outer.pack_start(actions, False, False, 0)
+
+        self.flash_button = Gtk.Button(label="刷入分区")
+        self.flash_button.connect("clicked", lambda *_: self.flash())
+        actions.pack_start(self.flash_button, False, False, 0)
+
+        self.reboot_bootloader = Gtk.Button(label="重启到 bootloader")
+        self.reboot_bootloader.connect("clicked", lambda *_: self.simple(
+            ["adb", "reboot", "bootloader"], "已请求进入 bootloader"))
+        actions.pack_start(self.reboot_bootloader, False, False, 0)
+
+        self.reboot_system = Gtk.Button(label="重启系统")
+        self.reboot_system.connect("clicked", lambda *_: self.simple(
+            ["fastboot", "reboot"], "已请求重启"))
+        actions.pack_start(self.reboot_system, False, False, 0)
+
+        self.wipe = Gtk.Button(label="擦除分区")
+        self.wipe.connect("clicked", lambda *_: self.erase())
+        actions.pack_start(self.wipe, False, False, 0)
+
+        frame = Gtk.ScrolledWindow()
+        frame.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        outer.pack_start(frame, True, True, 0)
+        self.log = Gtk.TextView()
+        self.log.set_editable(False)
+        self.log.set_monospace(True)
+        frame.add(self.log)
+
+        self.image = None
+        self.append("就绪。建议先点“检测设备”。\n")
+
+    def append(self, text):
+        buffer = self.log.get_buffer()
+        buffer.insert(buffer.get_end_iter(), text)
+        scroll = self.log.get_parent()
+        scroll.get_vscrollbar().set_value(scroll.get_vscrollbar().get_adjustment().get_upper())
+
+    def refresh(self):
+        ready = bool(self.image) and self.confirm.get_active()
+        self.flash_button.set_sensitive(ready)
+
+    def detect(self):
+        self.append("\n=== 检测设备 ===\n")
+        for cmd in (["adb", "devices", "-l"], ["fastboot", "devices"]):
+            code, output = run(cmd)
+            self.append(f"$ {' '.join(cmd)}\n{output or '(无输出)'}\n")
+        self.refresh()
+
+    def pick_file(self):
+        dialog = Gtk.FileChooserDialog(
+            title="选择镜像", parent=self, action=Gtk.FileChooserAction.OPEN)
+        dialog.add_buttons("取消", Gtk.ResponseType.CANCEL, "选择", Gtk.ResponseType.OK)
+        pattern = Gtk.FileFilter()
+        pattern.set_name("镜像文件 (*.img)")
+        pattern.add_pattern("*.img")
+        dialog.add_filter(pattern)
+        if dialog.run() == Gtk.ResponseType.OK:
+            self.image = dialog.get_filename()
+            self.file_button.set_label(os.path.basename(self.image))
+        dialog.destroy()
+        self.refresh()
+
+    def simple(self, cmd, done):
+        threading_run(self, cmd, done)
+
+    def flash(self):
+        partition = self.part.get_active_text()
+        if not self.image or not partition:
+            return
+        cmd = ["fastboot", "flash", partition, self.image]
+        threading_run(self, cmd, "刷写完成")
+
+    def erase(self):
+        partition = self.part.get_active_text()
+        if not self.confirm.get_active():
+            self.append("\n擦除属于危险操作，需要先勾选确认。\n")
+            return
+        threading_run(self, ["fastboot", "erase", partition], None)
+
+
+def threading_run(window, cmd, done):
+    """命令放到线程里跑，避免界面卡死；结果回到主线程打印。"""
+    import threading
+
+    window.append(f"\n$ {' '.join(cmd)}\n")
+    window.set_sensitive(False)
+
+    def worker():
+        code, output = run(cmd)
+        def finish():
+            window.append(output + "\n")
+            if code == 0:
+                window.append("✅ 成功\n")
+            else:
+                window.append(f"❌ 失败（退出码 {code}）\n")
+            window.set_sensitive(True)
+            return False
+        GLib.idle_add(finish)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def place_window(window):
+    """按 MINT_UI_GEOM=x,y,w,h 摆好窗口，便于外部截图；未设置则交给窗口管理器。"""
+    spec = os.environ.get("MINT_UI_GEOM")
+    if not spec:
+        return False
+    try:
+        x, y, width, height = [int(part) for part in spec.split(",")]
+    except ValueError:
+        return False
+    window.move(x, y)
+    window.resize(width, height)
+    return False
+
+
+def publish_xid(window):
+    """把窗口 XID 写到 MINT_UI_XID 指定的文件，方便外部截图工具定位。"""
+    path = os.environ.get("MINT_UI_XID")
+    if not path:
+        return False
+    handle = window.get_window()
+    if handle:
+        try:
+            with open(path, "w", encoding="utf-8") as out:
+                out.write(f"{handle.get_xid()}\n")
+        except OSError:
+            pass
+    return False
+
+
+def main():
+    win = FlashWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    win.present()
+    GLib.timeout_add(500, lambda: place_window(win))
+    GLib.timeout_add(700, lambda: publish_xid(win))
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

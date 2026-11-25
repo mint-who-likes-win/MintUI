@@ -1,0 +1,16 @@
+[Unit]
+Description=MintUI upgrade mode (full system image replacement)
+ConditionKernelCommandLine=mintui.upgrade=1
+DefaultDependencies=no
+After=local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mintui-upgrade-launch
+StandardOutput=tty
+TTYPath=/dev/tty1
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

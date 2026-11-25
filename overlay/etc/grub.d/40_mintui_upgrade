@@ -1,0 +1,14 @@
+#!/bin/sh
+# MintUI 升级模式启动项：本机内核进入系统，由 mintui-upgrade.service
+# 读取 /var/lib/mintui/upgrade 的升级包替换根文件系统（保留 /home）。
+set -e
+K=$(ls /boot/vmlinuz-* 2>/dev/null | head -1)
+I=$(ls /boot/initrd.img-* 2>/dev/null | head -1)
+[ -n "$K" ] || exit 0
+[ -n "$I" ] || exit 0
+cat <<MENU
+menuentry "升级 MintUI（用本机升级包重写系统，保留 /home）" --id mintui-upgrade {
+    linux $K root=LABEL=MintUI rw mintui.upgrade=1 systemd.unit=multi-user.target plymouth.enable=0 quiet
+    initrd $I
+}
+MENU

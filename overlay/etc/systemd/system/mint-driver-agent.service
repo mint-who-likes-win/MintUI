@@ -1,0 +1,14 @@
+[Unit]
+Description=MintUI driver auto-match and download
+Documentation=file:///usr/share/doc/mintui/README.md
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/mint-driver-agent
+RemainAfterExit=yes
+TimeoutStartSec=600
+
+[Install]
+# 不随开机启动，由安装器/驱动向导按需调用

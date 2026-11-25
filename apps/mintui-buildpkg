@@ -1,0 +1,164 @@
+#!/usr/bin/python3
+"""mintui-buildpkg：在用户机器上自建 .mintpkg 的打包工具。
+
+与构建机上的 tools/mkmpkg.py 同一套容器格式，但允许本地自签：
+第一次运行时生成一把 ed25519 私钥（~/.config/mintui/keys/build.key），
+用它签清单。官方仓库不认这把钥匙，所以装的时候要 `mint install --insecure`。
+
+用法：
+    mintui-buildpkg <源目录> [-o 输出目录] [--install]
+
+源目录里放 manifest.json 与 data/，格式与官方包一致：
+
+    {
+      "name": "hello-mint", "version": "0.1.0", "release": 1,
+      "summary": "一句话说明", "description": "详细一点",
+      "entries": [
+        {"src": "usr/local/bin/hello-mint", "dest": "/usr/local/bin/hello-mint", "mode": "0755"},
+        {"tree": "usr/lib/mintui/hello", "dest": "/usr/lib/mintui/hello"}
+      ],
+      "entry": {"bin": "hello-mint"}
+    }
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+sys.path.insert(0, "/usr/lib/mintui")
+
+from mintpm2 import FORMAT, archive  # noqa: E402
+from mintpm2.layout import allowed, normalize  # noqa: E402
+from mintpm2.manifest import canonical_bytes  # noqa: E402
+
+KEY_DIR = os.path.expanduser("~/.config/mintui/keys")
+KEY_PATH = os.path.join(KEY_DIR, "build.key")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_key():
+    if os.path.exists(KEY_PATH):
+        return KEY_PATH
+    os.makedirs(KEY_DIR, exist_ok=True)
+    rc = subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", KEY_PATH],
+                        capture_output=True, text=True)
+    if rc.returncode != 0:
+        raise SystemExit("生成签名密钥失败：%s" % rc.stderr.strip())
+    os.chmod(KEY_PATH, 0o600)
+    return KEY_PATH
+
+
+def make_tree(src_dir, workdir):
+    fd, tmp = tempfile.mkstemp(suffix=".tar.gz", dir=workdir)
+    os.close(fd)
+    with tarfile.open(tmp, "w:gz", compresslevel=6) as tar:
+        for root, dirs, files in os.walk(src_dir):
+            dirs.sort()
+            rel_root = os.path.relpath(root, src_dir)
+            for name in sorted(files):
+                full = os.path.join(root, name)
+                rel = name if rel_root in (".", "") else os.path.join(rel_root, name)
+                info = tar.gettarinfo(full, arcname=rel)
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                info.mtime = 0
+                with open(full, "rb") as fh:
+                    tar.addfile(info, fh)
+    return sha256_file(tmp), tmp, os.path.getsize(tmp)
+
+
+def build(source_dir, out_dir):
+    definition = json.load(open(os.path.join(source_dir, "manifest.json"), encoding="utf-8"))
+    data_dir = os.path.join(source_dir, "data")
+    os.makedirs(out_dir, exist_ok=True)
+    workdir = tempfile.mkdtemp(prefix="buildpkg-")
+    blobs, sizes, targets = {}, {}, []
+
+    for entry in definition.get("entries", []):
+        dest = normalize(entry["dest"])
+        if not allowed(dest):
+            raise SystemExit("目标路径不在私有白名单（/usr/lib/mintui、/usr/share/applications、"
+                             "/usr/local/bin）：" + dest)
+        if "tree" in entry:
+            src = os.path.join(data_dir, entry["tree"])
+            if not os.path.isdir(src):
+                raise SystemExit("源目录不存在：" + src)
+            sha, tmp, size = make_tree(src, workdir)
+            blobs.setdefault(sha, tmp)
+            sizes[sha] = size
+            targets.append({"path": dest, "kind": "tree", "blob": sha,
+                            "mode": str(entry.get("mode", "0755"))})
+        else:
+            src = os.path.join(data_dir, entry["src"])
+            if not os.path.isfile(src):
+                raise SystemExit("源文件不存在：" + src)
+            sha = sha256_file(src)
+            blobs.setdefault(sha, src)
+            sizes[sha] = os.path.getsize(src)
+            targets.append({"path": dest, "kind": "file", "blob": sha,
+                            "mode": str(entry.get("mode", "0644"))})
+
+    meta = {
+        "format": FORMAT,
+        "name": definition["name"],
+        "version": str(definition["version"]),
+        "release": int(definition.get("release", 1)),
+        "arch": definition.get("arch", "any"),
+        "summary": definition.get("summary", ""),
+        "description": definition.get("description", ""),
+        "license": definition.get("license", "Local"),
+        "maintainer": definition.get("maintainer", "local build"),
+        "homepage": "",
+        "depends": definition.get("depends", []),
+        "targets": targets,
+        "files": sizes,
+        "installed_size": sum(sizes.values()),
+        "entry": definition.get("entry", {}),
+    }
+    out = os.path.join(out_dir, "%s-%s-%s-%s.mintpkg" % (
+        meta["name"], meta["version"], meta["release"], meta["arch"]))
+    archive.write(out, meta, blobs, ensure_key())
+    return out, meta
+
+
+def main(argv):
+    src, out_dir, do_install = None, None, False
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "-o" and i + 1 < len(argv):
+            out_dir = os.path.abspath(argv[i + 1])
+            i += 2
+        elif a == "--install":
+            do_install = True
+            i += 1
+        elif a.startswith("-"):
+            i += 1
+        else:
+            src = a
+            i += 1
+    if not src:
+        print(__doc__)
+        return 1
+    out_dir = out_dir or os.path.abspath(os.path.join(src, "..", "out"))
+    pkg, meta = build(src, out_dir)
+    print(pkg)
+    if do_install:
+        rc = subprocess.run(["mint", "install", "--insecure", pkg])
+        return rc.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

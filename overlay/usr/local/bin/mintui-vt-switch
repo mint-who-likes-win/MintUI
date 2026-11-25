@@ -1,0 +1,19 @@
+#!/bin/sh
+# 把当前 VT 切到图形会话所在的那个 VT。最多等 8 秒，等不到就放过，
+# 绝不阻塞启动（旧版等 40 秒，nomodeset 下就是把启动拖死的主因）。
+[ -e /dev/dri/card0 ] || exit 0
+i=0
+while [ "$i" -lt 8 ]; do
+  t=$(ps -o tty= -C Xorg 2>/dev/null | tr -d ' ' | head -1)
+  case "$t" in
+    tty[0-9]*)
+      n=${t#tty}
+      if [ "$n" -gt 1 ] 2>/dev/null; then
+        chvt "$n" 2>/dev/null
+      fi
+      exit 0 ;;
+  esac
+  i=$((i+1))
+  sleep 1
+done
+exit 0

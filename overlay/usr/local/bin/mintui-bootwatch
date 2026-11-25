@@ -1,0 +1,88 @@
+#!/bin/sh
+# MintUI 启动看门狗（第三版：按"有没有前进"判断，不按总时长）
+#
+# 取舍原则写在这里，避免以后改错方向：
+#   漏判 = 机器卡死没人管，用户得手动断电、可能丢数据、可能彻底起不来 = 不可逆代价
+#   误判 = 白重启一次、白进一次诊断台 = 可逆代价（菜单能手选、诊断台有"修好了"按钮）
+# 所以宁可多记，但把误判的代价压到接近零：菜单始终可见，出口始终在。
+#
+# 具体判定：
+#   1. 系统进入 running / degraded        -> 成功
+#   2. maintenance（有服务在崩循环重启）
+#        - 崩的是 display-manager/gdm/gnome 之类 -> 桌面报废，不算成功
+#        - 崩的是无关服务                        -> 成功，不因为一个服务拖死整机
+#   3. 以上都不满足，且"状态 + systemd job 队列"连续 180 秒毫无变化 -> 判定卡死，强制重启
+#   4. fsck 正在跑时不计时：打断修盘会让盘越修越坏，等于亲手制造报废
+set -u
+
+LIMIT=${MINTUI_BOOT_STALL_LIMIT:-180}
+TOTALLIMIT=${MINTUI_BOOT_TOTAL_LIMIT:-420}
+t0=$(date +%s)
+boot_t0=$(date +%s)
+last=""
+logger -t mintui-bootwatch "armed, stall limit ${LIMIT}s, total budget ${TOTALLIMIT}s"
+
+while :; do
+    st=$(systemctl is-system-running 2>/dev/null || true)
+    [ -n "$st" ] || st=unknown
+
+    ok=0
+    case "$st" in
+      running|degraded)
+        ok=1
+        ;;
+      maintenance)
+        if systemctl --failed --no-legend --no-pager 2>/dev/null \
+             | grep -Eq 'display-manager|gdm|gnome-shell|gnome-session|lightdm'; then
+            ok=0
+            logger -t mintui-bootwatch "maintenance, desktop unit failed -> treat as broken"
+        else
+            ok=1
+        fi
+        ;;
+    esac
+
+    if [ "$ok" = "1" ]; then
+        logger -t mintui-bootwatch "boot ok at $(( $(date +%s) - t0 ))s (state=$st)"
+        /usr/local/bin/mintui-boot-ok >/dev/null 2>&1 || true
+        exit 0
+    fi
+
+    if pgrep -f fsck >/dev/null 2>&1; then
+        t0=$(date +%s)
+        last=""
+        logger -t mintui-bootwatch "fsck running, timer reset"
+        sleep 6
+        continue
+    fi
+
+    sig="$st|$(systemctl list-jobs --no-legend --no-pager 2>/dev/null | awk '{print $1}' | tr '\n' ',')"
+    if [ "$sig" != "$last" ]; then
+        last="$sig"
+        t0=$(date +%s)
+        sleep 6
+        continue
+    fi
+
+    tot=$(($(date +%s) - boot_t0))
+    if [ "$tot" -ge "$TOTALLIMIT" ]; then
+        logger -t mintui-bootwatch "total boot budget ${tot}s exceeded (state=$st) -> force reboot"
+        sync
+        systemctl reboot -f --no-block >/dev/null 2>&1 || true
+        sleep 3
+        reboot -f >/dev/null 2>&1 || true
+        exit 1
+    fi
+
+    el=$(( $(date +%s) - t0 ))
+    if [ "$el" -ge "$LIMIT" ]; then
+        logger -t mintui-bootwatch "STALLED ${el}s in '$st' -> force reboot"
+        sync
+        systemctl reboot -f --no-block >/dev/null 2>&1 || true
+        sleep 3
+        reboot -f >/dev/null 2>&1 || true
+        exit 1
+    fi
+
+    sleep 6
+done

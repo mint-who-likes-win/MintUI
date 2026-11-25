@@ -1,0 +1,11 @@
+#!/usr/bin/python3
+import sys
+
+for path in ("/usr/lib/mintui", "/opt/MintUI", "/opt/MintUI/mintui-ai"):
+    if path not in sys.path:
+        sys.path.insert(0, path)
+
+from mintui_ai.search_provider import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

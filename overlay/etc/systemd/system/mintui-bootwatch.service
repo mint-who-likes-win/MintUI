@@ -1,0 +1,21 @@
+[Unit]
+Description=MintUI 启动看门狗（停滞 180 秒强制重启）
+Documentation=man:systemd.special(7)
+DefaultDependencies=no
+After=sysinit.target local-fs.target
+Before=multi-user.target shutdown.target
+ConditionKernelCommandLine=!mintui.diag=1
+ConditionKernelCommandLine=!mintui.upgrade=1
+ConditionKernelCommandLine=!mintui.nowatch=1
+
+[Service]
+# OOM 时优先杀别人，别杀看门狗：它被杀就没人写成功标记，好机器会被误记一次。
+OOMScoreAdjust=-900
+Type=simple
+ExecStart=/usr/local/bin/mintui-bootwatch
+Restart=no
+TimeoutStartSec=infinity
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,50 @@
+{
+  "pci": {
+    "8086": {
+      "packages": ["firmware-misc-nonfree", "firmware-iwlwifi", "intel-microcode"],
+      "note": "Intel 核显/无线网卡/CPU 微码"
+    },
+    "10de": {
+      "packages": ["nvidia-driver", "firmware-misc-nonfree"],
+      "note": "NVIDIA 显卡驱动"
+    },
+    "1002": {
+      "packages": ["firmware-amd-graphics", "amd64-microcode"],
+      "note": "AMD 显卡固件/CPU 微码"
+    },
+    "14e4": {
+      "packages": ["firmware-brcm80211", "broadcom-sta-dkms"],
+      "note": "Broadcom 无线网卡"
+    },
+    "10ec": {
+      "packages": ["firmware-realtek"],
+      "note": "Realtek 网卡/声卡"
+    },
+    "168c": {
+      "packages": ["firmware-atheros"],
+      "note": "Atheros 无线网卡"
+    },
+    "1814": {
+      "packages": ["firmware-ralink"],
+      "note": "Ralink 无线网卡"
+    }
+  },
+  "usb": {
+    "8087": {
+      "packages": ["firmware-misc-nonfree"],
+      "note": "Intel 蓝牙适配器"
+    },
+    "0bda": {
+      "packages": ["firmware-realtek"],
+      "note": "Realtek USB 网卡/蓝牙"
+    },
+    "0cf3": {
+      "packages": ["firmware-atheros"],
+      "note": "Qualcomm Atheros USB 无线"
+    },
+    "0489": {
+      "packages": ["firmware-misc-nonfree"],
+      "note": "Foxconn 蓝牙设备"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=MintUI: unblock WiFi/Bluetooth radios
+DefaultDependencies=no
+Before=bluetooth.service NetworkManager.service
+After=local-fs.target
+ConditionPathExists=/usr/sbin/rfkill
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/rfkill unblock all
+RemainAfterExit=yes
+TimeoutStartSec=10
+
+[Install]
+WantedBy=multi-user.target

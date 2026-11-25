@@ -1,0 +1,4 @@
+title-text: ""
+desktop-image: "bg.png"
+desktop-color: "#0A1210"
++ boot_menu { left=6% top=30% width=88% height=56% item_height=36 item_padding=8 item_spacing=2 icon_width=0 icon_height=0 item_color="#C9D6E4" selected_item_color="#63E2A8" }

@@ -1,0 +1,217 @@
+#!/bin/bash
+# MintUI upgrade mode -- full root filesystem replacement
+# Started from GRUB via "mintui.upgrade=1", launched by mintui-upgrade.service
+# Progress is published to /run/mintui-upgrade-state for the GTK front-end:
+#   line format:  <percent>|<message>
+# If the GUI front-end cannot start, this script runs in plain console mode.
+set -u
+
+LOG=/run/mintui-upgrade.log
+STATE=/run/mintui-upgrade-state
+GUI=${MINTUI_GUI:-0}
+PCT=0
+
+setstate() { printf '%s|%s\n' "$PCT" "$1" > "$STATE" 2>/dev/null || true; }
+
+if [ "$GUI" = "1" ]; then
+  exec >>"$LOG" 2>&1
+else
+  exec > >(tee -a "$LOG" /dev/tty1) 2>&1
+  exec </dev/tty1
+fi
+
+C_OK=$'\033[1;32m'; C_BAD=$'\033[1;31m'; C_WARN=$'\033[1;33m'; C_CY=$'\033[0;36m'; C_Z=$'\033[0m'
+say()  { printf '\n%s[MintUI]%s %s\n' "$C_OK" "$C_Z" "$*"; setstate "$*"; }
+warn() { printf '\n%s[MintUI]%s %s\n' "$C_WARN" "$C_Z" "$*"; setstate "$*"; }
+err()  { printf '\n%s[MintUI]%s %s\n' "$C_BAD" "$C_Z" "$*"; setstate "$*"; }
+chk()  { printf '  [OK] %s\n' "$*"; setstate "$*"; }
+bad()  { printf '  [--] %s\n' "$*"; setstate "$*"; }
+
+bar()  {   # $1=percent $2=text
+  local p=$1 w=40 n
+  n=$(( p * w / 100 ))
+  PCT=$p
+  if [ "$GUI" != "1" ]; then
+    printf '\r%s%s%s %3d%%  %s' "$C_CY" "$(printf '#%.0s' $(seq 1 $n))" "$C_Z" "$p" "$2"
+  fi
+  setstate "$2 $p%"
+}
+
+wait_key() {   # $1 = final title
+  if [ "$GUI" = "1" ]; then
+    # hand control back to the GUI: freeze here, the front-end shows the error
+    setstate "FAIL|$1"
+    sleep 999999
+  fi
+  printf '\n%s--------------------------------------------------------------%s\n' "$C_CY" "$C_Z"
+  printf '%s\n' "$1"
+  printf '\n  [Enter] reboot back to the boot menu      [S] open a shell\n'
+  printf '  The system stays here. It will not reboot or power off by itself.\n'
+  local k=""
+  while :; do
+    if read -r -t 5 -n 1 k 2>/dev/null; then
+      k=$(printf '%s' "${k:-}" | tr -d '\r')
+      case "$k" in
+        s|S) printf '\nOpening a shell (type exit to come back)\n'; /bin/bash </dev/tty1 >/dev/tty1 2>&1 || true ;;
+        $'\n'|"") printf '\nRebooting...\n'; sleep 2; reboot; exit 0 ;;
+      esac
+    fi
+  done
+}
+
+say "MintUI System Upgrade (full root filesystem replacement)"
+printf '  The system partition will be rewritten. /home and user data are preserved.\n'
+sleep 1
+
+say "Step 1/4: locating the root partition"
+ROOTDEV=""
+for t in MintUI MintUIROOT mintui; do
+  ROOTDEV=$(blkid -L "$t" -o device 2>/dev/null | head -1)
+  [ -n "$ROOTDEV" ] && break
+done
+if [ -z "$ROOTDEV" ]; then
+  bad "No partition labelled MintUI was found"
+  printf '\n  Possible reasons:\n'
+  printf '   1. This machine does not have MintUI installed, or the label was changed\n'
+  printf '   2. The disk is not connected properly, or it sits behind RAID / LVM\n'
+  printf '   3. The disk is NVMe/USB but the driver did not load, so no partitions appeared\n'
+  printf '\n  To investigate: press S for a shell, then run  lsblk -f\n'
+  wait_key "Upgrade aborted: system disk not found. Nothing was modified."
+  exit 1
+fi
+chk "Root partition: $ROOTDEV"
+mkdir -p /target
+if ! mount "$ROOTDEV" /target 2>/dev/null; then
+  bad "Failed to mount the root partition ($ROOTDEV)"
+  printf '\n  The filesystem may be damaged or need fsck. Press S, then run: fsck -y %s\n' "$ROOTDEV"
+  wait_key "Upgrade aborted: cannot mount the system disk. Nothing was modified."
+  exit 1
+fi
+chk "Mounted on /target"
+
+say "Step 2/4: looking for the upgrade package"
+UPD=/target/var/lib/mintui/upgrade
+REQ=$UPD/request.json
+IMG=$UPD/rootfs.squashfs
+if [ -f "$REQ" ] && [ -f "$IMG" ]; then
+  chk "Upgrade package found on the system disk: $IMG ($(du -h "$IMG" 2>/dev/null | cut -f1))"
+else
+  [ -f "$REQ" ] || bad "Missing package manifest: /var/lib/mintui/upgrade/request.json"
+  [ -f "$IMG" ] || bad "Missing system image: /var/lib/mintui/upgrade/rootfs.squashfs"
+  printf '\n  No complete package on the system disk. Checking removable media...\n'
+  FOUND=""
+  for d in /run/media/*/* /media/* /mnt/*; do
+    [ -d "$d" ] || continue
+    for cand in "$d" "$d/mintui-upgrade" "$d/upgrade" "$d/MintUI"; do
+      if [ -d "$cand" ] && [ -f "$cand/rootfs.squashfs" ]; then FOUND="$cand"; break 2; fi
+    done
+  done
+  if [ -n "$FOUND" ]; then
+    chk "Upgrade package found on removable media: $FOUND"
+    mkdir -p "$UPD"
+    if cp -f "$FOUND/rootfs.squashfs" "$IMG" 2>/dev/null && cp -f "$FOUND/request.json" "$REQ" 2>/dev/null; then
+      chk "Copied into the pending upgrade directory"
+    else
+      bad "Failed to copy the upgrade package (out of space, or request.json missing)"
+      wait_key "Upgrade aborted: could not copy the package. The system was not modified."
+      exit 1
+    fi
+  else
+    err "No usable system upgrade package was detected"
+    printf '\n  Locations checked:\n'
+    printf '   - system disk  /var/lib/mintui/upgrade/   (request.json + rootfs.squashfs)\n'
+    printf '   - removable media  /media, /run/media/*/*, /mnt  (including mintui-upgrade/ and upgrade/)\n'
+    printf '\n  How to prepare a package (pick one):\n'
+    printf '   1. On an installed MintUI, open the "System Upgrade" app, choose the target\n'
+    printf '      version and press Start. It writes the image into /var/lib/mintui/upgrade/.\n'
+    printf '   2. Manually place rootfs.squashfs and request.json into\n'
+    printf '      /var/lib/mintui/upgrade/ on the system disk (root required).\n'
+    printf '   3. Put both files in the root of a USB stick, or in a mintui-upgrade/ folder on it.\n'
+    printf '\n  Without a package nothing is written to the system.\n'
+    wait_key "Upgrade not started: no package found. The system was not modified."
+    exit 1
+  fi
+fi
+
+say "Step 3/4: verifying the new system image"
+PUB=/target/etc/mintui/release.pub
+[ -f "$PUB" ] || PUB=/etc/mintui/release.pub
+bar 2 "Hashing the image"
+H=$(sha256sum "$IMG" | awk '{print $1}')
+EXP=$(python3 -c "import json;print(json.load(open('$REQ')).get('sha256',''))" 2>/dev/null)
+if [ -z "$EXP" ]; then
+  bad "request.json has no sha256 field, cannot verify"
+  wait_key "Upgrade aborted: the package manifest is damaged. The system was not modified."
+  exit 1
+fi
+if [ "$H" != "$EXP" ]; then
+  err "Image verification failed, aborted"
+  printf '  expected sha256: %s\n  actual   sha256: %s\n' "$EXP" "$H"
+  printf '\n  Meaning: the package was damaged while copying/downloading, or it is not official.\n'
+  printf '  Fix: obtain the package again from the official channel and retry.\n'
+  rm -f "$REQ"
+  wait_key "Upgrade aborted: verification failed. The system was not modified."
+  exit 1
+fi
+chk "sha256 verified"
+bar 5 "Verified"
+
+say "Unpacking the new system into a temporary directory"
+unsquashfs -f -d /run/newsys "$IMG" >/run/unsq.log 2>&1 &
+UNSQ=$!
+LAST=5
+while kill -0 $UNSQ 2>/dev/null; do
+  P=$(grep -o '[0-9]\+%' /run/unsq.log | tail -1 | tr -d '%')
+  [ -n "${P:-}" ] && [ "$P" -gt "$LAST" ] 2>/dev/null && LAST=$P
+  bar $(( 5 + LAST * 25 / 100 )) "Unpacking the new system ($LAST%)"
+  sleep 2
+done
+if ! wait $UNSQ; then
+  err "Unpacking failed"
+  printf '  Log: /run/unsq.log (press S, then run: tail -50 /run/unsq.log)\n'
+  rm -f "$REQ"
+  wait_key "Upgrade aborted: unpacking failed. The system was not modified."
+  exit 1
+fi
+bar 30 "Unpacked"
+
+say "Backing up critical directories (/etc /usr/local /opt/MintUI)"
+mkdir -p /target/var/backups/mintui
+tar -czf "/target/var/backups/mintui/before-upgrade-$(date +%Y%m%d-%H%M%S).tar.gz" \
+  -C /target etc usr/local opt/MintUI 2>/dev/null || true
+bar 38 "Backup done"
+
+say "Step 4/4: writing the new system (keeping /home, /var, fstab and desktop choice)"
+rsync -aHAX --delete --info=progress2 \
+  --exclude=/proc --exclude=/sys --exclude=/dev --exclude=/run --exclude=/tmp \
+  --exclude=/home --exclude=/var --exclude=/etc/fstab \
+  --exclude=/etc/mintui/desktop.conf --exclude=/etc/machine-id \
+  /run/newsys/ /target/ 2>/run/rsync.log &
+RS=$!
+LAST=38
+while kill -0 $RS 2>/dev/null; do
+  P=$(tr '\r' '\n' < /run/rsync.log | grep -o '[0-9]\+%' | tail -1 | tr -d '%')
+  [ -n "${P:-}" ] && [ "$P" -gt "$LAST" ] 2>/dev/null && LAST=$P
+  bar $(( 38 + LAST * 47 / 100 )) "Writing the system image ($LAST%)"
+  sleep 2
+done
+if ! wait $RS; then
+  err "Writing failed"
+  printf '  Log: /run/rsync.log (press S, then run: tail -50 /run/rsync.log)\n'
+  printf '  Note: the write may be partially applied. You can retry upgrade mode after a reboot.\n'
+  wait_key "Upgrade failed: the write was interrupted."
+  exit 1
+fi
+bar 85 "Write complete"
+
+say "Updating GRUB and initramfs"
+for d in /target/usr/bin /target/usr/sbin /target/sbin; do [ -d "$d" ] && PATH="$d:$PATH"; done
+chroot /target /usr/sbin/update-initramfs -u >/dev/null 2>&1 || true
+chroot /target /usr/sbin/update-grub >/dev/null 2>&1 || true
+bar 95 "Finalizing"
+
+rm -f "$REQ" "$IMG"
+PCT=100
+say "Upgrade complete. The system will reboot in 3 seconds."
+sleep 3
+reboot

@@ -1,0 +1,285 @@
+#!/bin/bash
+# MintUI diagnostic mode (started by mintui-diag.service when kernel cmdline has mintui.diag=1)
+#
+# IMPORTANT: all operator-facing text is English on purpose. The Linux VGA text
+# console has no CJK glyphs, so Chinese turns into tofu boxes exactly when the
+# user needs to read it most. Anything rich (network picker, restore station)
+# stays readable this way on any machine, with or without a framebuffer.
+set -u
+LOG=/run/mintui-diag.log
+TTY=/dev/tty1
+mkdir -p /run/mintui
+[ -e "$TTY" ] || TTY=/dev/console
+exec > >(tee -a "$LOG" "$TTY" 2>/dev/null) 2>&1
+exec <"$TTY" 2>/dev/null || true
+
+say() { printf '%s\n' "$*"; }
+hr()  { printf '%s\n' "------------------------------------------------------------"; }
+
+banner() {
+  clear 2>/dev/null || true
+  hr
+  say "  MintUI DIAGNOSTIC MODE"
+  say "  The system failed to reach the desktop repeatedly, so it dropped here."
+  say "  Goal: get you back to a working system, not to reinstall by default."
+  hr
+}
+
+# ---------- 1. self check ----------
+selfcheck() {
+  hr; say "[1/4] SELF CHECK"; hr
+  say "kernel : $(uname -r)"
+  say "time   : $(date '+%Y-%m-%d %H:%M:%S')"
+  say ""
+  say "--- block devices ---"
+  lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT 2>/dev/null || echo "(lsblk unavailable)"
+  say ""
+  say "--- root mount ---"
+  findmnt -no SOURCE,TARGET,FSTYPE / 2>/dev/null || echo "(root not mounted?)"
+  say ""
+  say "--- /etc/fstab ---"
+  cat /etc/fstab 2>/dev/null || echo "(fstab unreadable)"
+  say ""
+  say "--- kernel and initramfs ---"
+  ls -l /boot/vmlinuz-* /boot/initrd.img-* 2>/dev/null || echo "(/boot unreadable)"
+  say ""
+  say "--- key services ---"
+  systemctl is-active gdm.service gdm3.service display-manager.service NetworkManager.service dbus.service 2>/dev/null || true
+  say ""
+  say "--- failed units from this boot ---"
+  systemctl --failed --no-pager 2>/dev/null | head -20 || true
+  say ""
+  say "--- errors from the previous boot (last 20) ---"
+  journalctl -b -1 -p err --no-pager 2>/dev/null | tail -20 || echo "(no previous boot recorded)"
+  say ""
+  say "--- last 20 lines of this boot ---"
+  journalctl -b 0 --no-pager 2>/dev/null | tail -20 || true
+}
+
+# ---------- 2. network ----------
+net_alive() { ping -c1 -W2 223.5.5.5 >/dev/null 2>&1 || ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; }
+
+wired_ifaces() { ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -v '^lo$' | grep -v '^wl' | grep -v 'docker' | grep -v 'veth' | head -3; }
+wlan_ifaces()  { ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep '^wl' | head -3; }
+
+try_wired() {
+  local i
+  for i in $(wired_ifaces); do
+    say "  wired: trying $i"
+    ip link set "$i" up 2>/dev/null || true
+    if timeout 15 dhclient -1 -q "$i" 2>/dev/null; then
+      net_alive && return 0
+    fi
+  done
+  return 1
+}
+
+wpa_start() {
+  local i=$1 conf=/run/mintui/wpa.conf
+  mkdir -p /run/mintui /run/wpa_supplicant
+  printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=0\n' > "$conf"
+  pkill -f "wpa_supplicant -i $i" 2>/dev/null || true
+  ip link set "$i" up 2>/dev/null || true
+  wpa_supplicant -B -i "$i" -c "$conf" >/dev/null 2>&1 &
+  sleep 2
+}
+
+wlan_scan() {
+  local i=$1
+  wpa_cli -i "$i" scan >/dev/null 2>&1
+  sleep 6
+  wpa_cli -i "$i" scan_results 2>/dev/null | awk 'NR>1 && $5!="" {printf "%s|%s|%s\n", $5, $6, $3}' | sort -t'|' -k3 -rn | awk -F'|' '!seen[$1]++ {print}' | head -12
+}
+
+wlan_join() {
+  local i=$1 ssid=$2 psk=$3 id
+  id=$(wpa_cli -i "$i" add_network 2>/dev/null | tail -1)
+  [ -n "$id" ] || return 1
+  wpa_cli -i "$i" set_network "$id" ssid "\"$ssid\"" >/dev/null 2>&1
+  if [ -z "$psk" ]; then
+    wpa_cli -i "$i" set_network "$id" key_mgmt NONE >/dev/null 2>&1
+  else
+    wpa_cli -i "$i" set_network "$id" psk "\"$psk\"" >/dev/null 2>&1
+  fi
+  wpa_cli -i "$i" enable_network "$id" >/dev/null 2>&1
+  wpa_cli -i "$i" select_network "$id" >/dev/null 2>&1
+  say "  waiting for DHCP..."
+  timeout 20 dhclient -1 -q "$i" 2>/dev/null || true
+  return 0
+}
+
+net_setup() {
+  hr; say "[2/4] BRINGING UP NETWORK (90 s hard cap, then go offline)"; hr
+  local start=$SECONDS ifc list n ssid psk
+
+  if try_wired; then
+    say "  wired link is up  [OK]"; return 0
+  fi
+
+  for ifc in $(wlan_ifaces); do
+    say "  wireless interface: $ifc"
+    wpa_start "$ifc"
+    say "  scanning (up to ~10 s)..."
+    list=$(wlan_scan "$ifc")
+    if [ -z "$list" ]; then
+      say "  no access point found, skipping wireless."
+      continue
+    fi
+    say ""
+    say "  visible networks:"
+    n=0
+    printf '%s\n' "$list" | while IFS='|' read -r s sec sig; do
+      n=$((n+1)); printf '    %2d) %-26s %s\n' "$n" "$s" "$sec"
+    done
+    say ""
+    printf '  pick a number to connect (Enter = skip): '
+    read -r n || n=""
+    [ -n "$n" ] || continue
+    ssid=$(printf '%s\n' "$list" | sed -n "${n}p" | cut -d'|' -f1)
+    [ -n "$ssid" ] || { say "  invalid number."; continue; }
+    printf '  password (Enter for open network): '
+    read -r psk || psk=""
+    wlan_join "$ifc" "$ssid" "$psk"
+    net_alive && { say "  wireless link is up  [OK]"; return 0; }
+  done
+
+  if [ $((SECONDS - start)) -lt 90 ] && net_alive; then return 0; fi
+  say "  network unavailable  [FAIL]. Continuing offline."
+  return 1
+}
+
+# ---------- 3. AI ----------
+ai_diag() {
+  hr; say "[3/4] AI DIAGNOSIS (free, no-signup endpoint; failure is not fatal)"; hr
+  local report prompt resp
+  report=$(tail -c 5000 "$LOG" 2>/dev/null | tr -d '\r')
+  prompt="You are the Linux recovery assistant inside MintUI diagnostic mode. A machine keeps failing to boot. Below is the self-check report collected on the failing machine. Answer with: 1) the three most likely root causes, ranked; 2) the exact command to verify each; 3) the minimal fix command if there is one. Be terse, no boilerplate. Report: ${report}"
+  say "  querying the endpoint..."
+  resp=$(curl -sS --max-time 75 -X POST "https://text.pollinations.ai/" \
+        -H "Content-Type: application/json" \
+        -H "Accept: text/plain" \
+        --data-binary "$(printf '{"model":"openai","messages":[{"role":"user","content":%s}]}' "$(printf '%s' "$prompt" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))' 2>/dev/null || echo '""')")" 2>/dev/null)
+  if [ -z "$resp" ]; then
+    say "  endpoint returned nothing (no network or service down). Skipping AI."
+    return 1
+  fi
+  say ""
+  printf '%s\n' "$resp" | head -60
+  say ""
+  printf '%s\n' "$resp" > /run/mintui/diag-ai.txt 2>/dev/null || true
+  say "  full answer saved to /run/mintui/diag-ai.txt"
+  return 0
+}
+
+# ---------- 4. restore station ----------
+find_upgrade_pkg() {
+  local m
+  for m in /run/media/*/* /media/* /mnt/*; do
+    [ -d "$m" ] || continue
+    ls "$m"/*.mintup "$m"/*.mintup.tar.gz "$m"/mintui-upgrade/*.mintup* 2>/dev/null
+  done | head -5
+}
+
+recovery() {
+  hr; say "[4/4] RESTORE STATION"; hr
+  local c p
+  while true; do
+    say ""
+    say "  1) restore the whole system from a USB full package (.mintup)"
+    say "  2) open the MintUI upgrade screen"
+    say "  3) drop to a root shell and fix it yourself"
+    say "  4) run the AI diagnosis again"
+    say "  5) reboot"
+    printf '  choice: '
+    read -r c || c=""
+    case "$c" in
+      1)
+        pkg=$(find_upgrade_pkg)
+        if [ -z "$pkg" ]; then
+          say "  no package found. Plug in the USB with the .mintup file, then pick 1 again."
+        else
+          say "  found:"; printf '%s\n' "$pkg" | sed 's/^/    /'
+          printf '  full path to restore (Enter = cancel): '
+          read -r p
+          [ -n "$p" ] || continue
+          if [ -f "$p" ]; then
+            say "  unpacking and verifying..."
+            _stage=/run/mintui/_pkg
+            rm -rf "$_stage"; mkdir -p "$_stage"
+            if ! tar -xf "$p" -C "$_stage" 2>/dev/null; then
+              say "  cannot unpack, the archive is broken."; continue
+            fi
+            _sq="$_stage/rootfs/filesystem.squashfs"
+            if [ ! -f "$_sq" ]; then
+              say "  no rootfs/filesystem.squashfs inside, not a MintUI package."; continue
+            fi
+            _want=$(python3 - "$_stage/manifest.json" <<'PYEOF' 2>/dev/null
+import json,sys
+try:
+    d=json.load(open(sys.argv[1])); print(d.get("rootfs",{}).get("sha256",""))
+except Exception: print("")
+PYEOF
+)
+            if [ -n "$_want" ]; then
+              _got=$(sha256sum "$_sq" | awk '{print $1}')
+              if [ "$_want" != "$_got" ]; then
+                say "  sha256 mismatch, refusing this package (corrupt or tampered)."
+                say "  expected $_want"; say "  actual   $_got"; continue
+              fi
+              say "  sha256 verified  [OK]"
+            else
+              say "  no checksum in manifest, continuing at your own risk."
+            fi
+            say "  restoring; /home is preserved..."
+            mkdir -p /var/lib/mintui/upgrade
+            cp -f "$_sq" /var/lib/mintui/upgrade/rootfs.squashfs
+            printf '%s\n' '{"kind":"upgrade-full","from":"diag"}' > /var/lib/mintui/upgrade/request.json
+            MINTUI_GUI=0 /usr/local/bin/mintui-upgrade-mode
+          else
+            say "  no such file."
+          fi
+        fi ;;
+      2) systemctl start mintui-upgrade.service 2>/dev/null || say "  upgrade service did not start." ;;
+      3) say "  dropping to shell, type exit to come back."; /bin/bash ;;
+      4) ai_diag ;;
+      5) say "  rebooting..."; reboot -f ;;
+      *) say "  invalid choice." ;;
+    esac
+  done
+}
+
+# ---------- 图形恢复台优先 ----------
+# 用户不愿意对着命令行发呆：先起一个小桌面（openbox + 中文输入法 + GTK 恢复台）。
+# 只有 X 真起不来，才退回纯文字模式。
+gui_session() {
+  command -v startx >/dev/null 2>&1 || return 1
+  command -v openbox >/dev/null 2>&1 || return 1
+  exec >"$LOG" 2>&1
+  /usr/bin/startx /usr/local/bin/mintui-recovery-session -- :0 vt1 -nolisten tcp 9>&-
+  local rc=$?
+  exec > >(tee -a "$LOG" "$TTY" 2>/dev/null) 2>&1
+  return $rc
+}
+
+# ---------- main ----------
+selfcheck >/dev/null 2>&1 || true   # 先把自检沉淀进 $LOG，GUI 也要读
+
+if gui_session; then
+  say ""
+  say "  Graphical recovery console closed. Text fallback below."
+else
+  say ""
+  say "  X did not start; text mode only (the VGA console has no CJK glyphs,"
+  say "  so everything here is English on purpose)."
+fi
+
+banner
+selfcheck
+if net_setup; then
+  ai_diag || true
+else
+  say ""
+  say "  No network, going straight to the restore station."
+  say "  Plug in the USB with a full .mintup package if you have one."
+fi
+recovery

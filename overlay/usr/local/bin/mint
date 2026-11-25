@@ -1,0 +1,14 @@
+#!/bin/sh
+# 试用模式拦截：mint 包管理器需要可写的系统区
+if [ -e /etc/mintui-live ]; then
+  cat >&2 <<'MSG'
+mint: 试用模式下不可用。
+
+mint 包管理器要往系统区（/usr、/var/lib/mintpm）写数据，live 环境是只读镜像，
+装完的包重启就没了。请先把 MintUI 安装到硬盘，重启后再使用 mint。
+
+想先体验系统：直接用桌面上的应用即可，安装器可从桌面图标重新打开。
+MSG
+  exit 1
+fi
+exec /usr/lib/mintui/bin/mint "$@"

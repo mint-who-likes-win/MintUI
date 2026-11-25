@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 内测反馈
+Name[zh_CN]=MintUI 内测反馈
+Comment=一键收集系统诊断信息并打包，发到内测群 823159083
+Exec=/usr/local/bin/mintui-bugreport
+Icon=/usr/share/pixmaps/mintui-logo-mark.png
+Terminal=false
+Categories=System;Utility;
+Keywords=bug;report;feedback;diagnostics;内测;反馈;诊断;

@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""mint-legacykit —— Legacy iOS Kit 的图形界面（中文）。
+
+原则：
+  * 没插设备不能进菜单；菜单只在识别到设备后开放。
+  * 菜单和功能全部来自原版 restore.sh 的输出，界面只把它变成按钮。
+  * 机型名从 restore.sh 的 device_name 映射读取，不手写。
+  * 默认不联网、不自动更新。
+"""
+
+import json
+import os
+import pty
+import re
+import shutil
+import subprocess
+import threading
+import urllib.request
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+SOURCE_KIT = "/usr/lib/mintui/share/mint-legacykit/kit"
+VERSION_FILE = "/usr/lib/mintui/share/mint-legacykit/VERSION"
+WORK_ROOT = os.path.expanduser("~/.local/share/mint-legacykit")
+API = "https://api.github.com/repos/LukeZGD/Legacy-iOS-Kit/releases/latest"
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][A-Za-z0-9]")
+PROMPT_SELECT = "#?"
+YESNO = re.compile(r"\((Y/n|y/N)\)\s*:\s*$", re.IGNORECASE)
+CONTINUE = "Press Enter/Return to continue"
+PASSWORD = re.compile(r"(?i)(password|密码).*:\s*$|^Password:\s*$")
+PATH_PROMPT = re.compile(r"(?i)(enter path|ipsw|shsh|\.zip|folder|directory)")
+
+
+def strip_ansi(text):
+    return ANSI.sub("", text).replace("\r", "")
+
+
+def load_device_names(script_path):
+    """解析 restore.sh 里的 device_name 映射（代号 → 人话名字）。"""
+    names = {}
+    try:
+        with open(script_path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                match = re.match(r'\s*"([^"]+)"\)\s*device_name="([^"]+)"', line)
+                if match:
+                    names[match.group(1)] = match.group(2)
+    except OSError:
+        pass
+    return names
+
+
+def read_version():
+    data = {}
+    try:
+        with open(VERSION_FILE, encoding="utf-8") as handle:
+            for line in handle:
+                if "=" in line:
+                    key, value = line.strip().split("=", 1)
+                    data[key] = value
+    except OSError:
+        pass
+    return data
+
+
+class PromptDialog(Gtk.Dialog):
+    """是/否、路径、密码、自由文本 —— 只有这些该弹窗的才弹窗。"""
+
+    def __init__(self, parent, question, kind, default=""):
+        super().__init__(title="Legacy iOS Kit", transient_for=parent, modal=True)
+        self.set_border_width(14)
+        self.set_default_size(520, -1)
+        self.answer = None
+
+        box = self.get_content_area()
+        label = Gtk.Label()
+        label.set_markup(f"<span size='13000' weight='bold'>{question}</span>")
+        label.set_xalign(0)
+        label.set_line_wrap(True)
+        box.pack_start(label, False, False, 8)
+
+        if kind == "yesno":
+            row = Gtk.Box(spacing=10)
+            box.pack_start(row, False, False, 0)
+            for text, value in (("是", "y"), ("否", "n")):
+                button = Gtk.Button(label=text)
+                button.connect("clicked", self.on_choose, value)
+                row.pack_start(button, True, True, 0)
+        else:
+            row = Gtk.Box(spacing=8)
+            box.pack_start(row, False, False, 0)
+            self.entry = Gtk.Entry()
+            self.entry.set_text(default)
+            if kind == "password":
+                self.entry.set_visibility(False)
+                self.entry.set_placeholder_text("sudo 密码，只喂给本地脚本")
+            elif kind == "path":
+                self.entry.set_placeholder_text("可以选文件，也可以留空让脚本自己找")
+            self.entry.connect("activate", lambda *_: self.on_choose(None, self.entry.get_text()))
+            row.pack_start(self.entry, True, True, 0)
+            if kind == "path":
+                browse = Gtk.Button(label="浏览…")
+                browse.connect("clicked", self.on_browse)
+                row.pack_start(browse, False, False, 0)
+            ok = Gtk.Button(label="确定")
+            ok.connect("clicked", lambda *_: self.on_choose(None, self.entry.get_text()))
+            row.pack_start(ok, False, False, 0)
+
+        self.show_all()
+
+    def on_choose(self, _widget, value):
+        self.answer = value
+        self.response(Gtk.ResponseType.OK)
+
+    def on_browse(self, *_):
+        dialog = Gtk.FileChooserDialog(title="选择文件", parent=self,
+                                       action=Gtk.FileChooserAction.OPEN)
+        dialog.add_buttons("取消", Gtk.ResponseType.CANCEL, "选择", Gtk.ResponseType.OK)
+        for name, pattern in (("固件 IPSW", "*.ipsw"), ("SHSH 备份", "*.shsh*"), ("全部文件", "*")):
+            filter_ = Gtk.FileFilter()
+            filter_.set_name(name)
+            filter_.add_pattern(pattern)
+            dialog.add_filter(filter_)
+        if dialog.run() == Gtk.ResponseType.OK:
+            self.entry.set_text(dialog.get_filename())
+        dialog.destroy()
+
+
+class KitWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="MintUI · Legacy iOS Kit")
+        self.set_default_size(960, 700)
+        self.set_border_width(14)
+        self.process = None
+        self.master = None
+        self.using_pty = True
+        self.kit_version = read_version()
+        self.kit_dir = os.path.join(WORK_ROOT, "kit")
+        self.names = load_device_names(os.path.join(SOURCE_KIT, "restore.sh"))
+        self.device = {}
+        self.dialog_open = False
+        self.last_prompt = ""
+        self.tail = ""
+        self.scanning = False
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.add(self.stack)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.stack.add_named(outer, "device")
+
+        head = Gtk.Box(spacing=12)
+        title = Gtk.Label()
+        title.set_markup("<span size='19000' weight='bold'>Legacy iOS Kit</span>"
+                         "<span size='11000' foreground='#7E8C87'>  刷机 / 降级 / 越狱</span>")
+        title.set_xalign(0)
+        head.pack_start(title, True, True, 0)
+        version = Gtk.Label(label=f"原版 {self.kit_version.get('commit', '未知')}")
+        version.set_xalign(1)
+        head.pack_end(version, False, False, 0)
+        outer.pack_start(head, False, False, 0)
+
+        card = Gtk.Frame()
+        card.set_shadow_type(Gtk.ShadowType.IN)
+        cardbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        cardbox.set_border_width(14)
+        card.add(cardbox)
+        outer.pack_start(card, False, False, 0)
+
+        self.device_title = Gtk.Label()
+        self.device_title.set_markup("<span size='20000' weight='bold'>请插入设备</span>")
+        self.device_title.set_xalign(0)
+        cardbox.pack_start(self.device_title, False, False, 0)
+
+        self.device_detail = Gtk.Label(label="iPhone / iPad / iPod 都行，正常开机、恢复模式、DFU 模式都可以。")
+        self.device_detail.set_xalign(0)
+        self.device_detail.set_line_wrap(True)
+        cardbox.pack_start(self.device_detail, False, False, 0)
+
+        row = Gtk.Box(spacing=8)
+        cardbox.pack_start(row, False, False, 8)
+        self.scan_button = Gtk.Button(label="重新扫描")
+        self.scan_button.connect("clicked", lambda *_: self.scan_device(verbose=True))
+        row.pack_start(self.scan_button, False, False, 0)
+        self.menu_button = Gtk.Button(label="进入主菜单")
+        self.menu_button.set_sensitive(False)
+        self.menu_button.set_tooltip_text("插上设备、识别出来之后才能进")
+        self.menu_button.connect("clicked", lambda *_: self.open_menu())
+        row.pack_start(self.menu_button, False, False, 0)
+        self.prepare_button = Gtk.Button(label="准备工具链（首次）")
+        self.prepare_button.connect("clicked", lambda *_: self.prepare())
+        row.pack_start(self.prepare_button, False, False, 0)
+        self.update_button = Gtk.Button(label="检查更新（手动）")
+        self.update_button.connect("clicked", lambda *_: self.check_update())
+        row.pack_start(self.update_button, False, False, 0)
+        self.stop_button = Gtk.Button(label="停止")
+        self.stop_button.set_sensitive(False)
+        self.stop_button.connect("clicked", lambda *_: self.stop())
+        row.pack_start(self.stop_button, False, False, 0)
+
+        self.expander = Gtk.Expander(label="查看脚本原始输出（排查用）")
+        frame = Gtk.ScrolledWindow()
+        frame.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        frame.set_size_request(-1, 300)
+        self.log = Gtk.TextView()
+        self.log.set_editable(False)
+        self.log.set_monospace(True)
+        self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.buffer = self.log.get_buffer()
+        frame.add(self.log)
+        self.expander.add(frame)
+        outer.pack_start(self.expander, True, True, 0)
+
+        self.status = Gtk.Label(label="准备就绪。")
+        self.status.set_xalign(0)
+        outer.pack_start(self.status, False, False, 0)
+
+        menu_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        menu_page.set_border_width(18)
+        self.stack.add_named(menu_page, "menu")
+
+        self.menu_title = Gtk.Label()
+        self.menu_title.set_markup("<span size='20000' weight='bold'>主菜单</span>")
+        self.menu_title.set_xalign(0)
+        menu_page.pack_start(self.menu_title, False, False, 0)
+
+        self.menu_hint = Gtk.Label(label="")
+        self.menu_hint.set_xalign(0)
+        self.menu_hint.set_line_wrap(True)
+        menu_page.pack_start(self.menu_hint, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.menu_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scroll.add(self.menu_list)
+        menu_page.pack_start(scroll, True, True, 0)
+
+        back_row = Gtk.Box(spacing=8)
+        back = Gtk.Button(label="退出菜单")
+        back.set_size_request(160, -1)
+        back.connect("clicked", lambda *_: self.stack.set_visible_child_name("device"))
+        back_row.pack_start(back, False, False, 0)
+        menu_page.pack_start(back_row, False, False, 4)
+
+        GLib.timeout_add(2500, self.auto_scan)
+
+    # ---------- 日志 / 工作区 ----------
+    def append(self, text):
+        self.buffer.insert(self.buffer.get_end_iter(), text)
+        adjust = self.expander.get_child().get_vscrollbar().get_adjustment()
+        adjust.set_value(max(0, adjust.get_upper() - adjust.get_page_size()))
+
+    def ensure_workspace(self):
+        if os.path.exists(os.path.join(self.kit_dir, "restore.sh")):
+            return True
+        if not os.path.exists(SOURCE_KIT):
+            self.status.set_text(f"缺少原版脚本：{SOURCE_KIT}")
+            return False
+        os.makedirs(WORK_ROOT, exist_ok=True)
+        shutil.copytree(SOURCE_KIT, self.kit_dir, symlinks=True, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("bin/linux", "bin/macos"))
+        for name, value in (("git_hash", self.kit_version.get("commit", "")),
+                            ("version", f"v{self.kit_version.get('date', '')}")):
+            path = os.path.join(self.kit_dir, "resources", name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(value + "\n")
+        return True
+
+    def toolchain_ready(self):
+        return any(os.path.isdir(os.path.join(self.kit_dir, "bin", "linux", arch))
+                   for arch in ("x86_64", "aarch64"))
+
+    # ---------- 设备识别 ----------
+    def auto_scan(self):
+        if not self.scanning:
+            self.scan_device(verbose=False)
+        return True
+
+    def scan_device(self, verbose=False):
+        if self.scanning:
+            return
+        if not self.ensure_workspace():
+            return
+        if not self.toolchain_ready():
+            self.set_no_device("还没有工具链，先点“准备工具链（首次）”下载一次。")
+            if verbose:
+                self.append("\n[扫描] 工具链缺失，跳过。\n")
+            return
+        self.scanning = True
+        self.scan_button.set_sensitive(False)
+
+        def worker():
+            def run(cmd):
+                try:
+                    out = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+                    return (out.stdout or "") + (out.stderr or "")
+                except Exception:
+                    return ""
+
+            found = {}
+            device_type = run(["ideviceinfo", "-k", "ProductType"]).strip()
+            if device_type:
+                found["type"] = device_type
+                found["mode"] = "Normal"
+                found["version"] = run(["ideviceinfo", "-k", "ProductVersion"]).strip()
+                found["ecid"] = run(["ideviceinfo", "-k", "UniqueChipID"]).strip()
+            else:
+                irecovery = os.path.join(self.kit_dir, "bin", "linux", "x86_64", "irecovery")
+                for line in run([irecovery, "-q"]).splitlines():
+                    if ":" not in line:
+                        continue
+                    key, value = [part.strip() for part in line.split(":", 1)]
+                    key = key.upper()
+                    if key == "PRODUCT":
+                        found["type"] = value
+                    elif key == "CPID":
+                        found["cpid"] = value
+                    elif key == "ECID":
+                        found["ecid"] = value
+                    elif key == "MODE":
+                        found["mode"] = value
+                if found.get("type"):
+                    found.setdefault("mode", "Recovery/DFU")
+
+            GLib.idle_add(self.apply_device, found)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def set_no_device(self, reason=None):
+        self.device = {}
+        self.menu_button.set_sensitive(False)
+        self.device_title.set_markup("<span size='20000' weight='bold'>请插入设备</span>")
+        self.device_detail.set_text(reason or "iPhone / iPad / iPod 都行，正常开机、恢复模式、DFU 模式都可以。")
+        self.status.set_text("等待设备…")
+        if self.stack.get_visible_child_name() == "menu":
+            self.stack.set_visible_child_name("device")
+
+    def apply_device(self, found):
+        self.scanning = False
+        self.scan_button.set_sensitive(True)
+        if not found.get("type"):
+            self.set_no_device()
+            return False
+        self.device = found
+        device_type = found["type"]
+        name = self.names.get(device_type)
+        parts = [f"模式 {found.get('mode', '未知')}"]
+        if found.get("version"):
+            parts.insert(0, f"iOS {found['version']}")
+        if found.get("ecid"):
+            parts.append(f"ECID {found['ecid']}")
+        if name:
+            self.device_title.set_markup(
+                f"<span size='22000' weight='bold'>{name}</span>"
+                f"<span size='11000' foreground='#7E8C87'>　{device_type}</span>")
+        else:
+            self.device_title.set_markup(f"<span size='22000' weight='bold'>{device_type}</span>")
+        self.device_detail.set_text("　·　".join(parts))
+        self.menu_button.set_sensitive(self.toolchain_ready())
+        self.status.set_text("设备已识别，可以进菜单。" if self.toolchain_ready()
+                             else "设备已识别，但工具链还没下载。")
+        return False
+
+    # ---------- 运行原版 ----------
+    def base_args(self):
+        args = ["bash", os.path.join(self.kit_dir, "restore.sh"),
+                "--no-version-check", "--old-menu", "--no-color"]
+        if self.device.get("type"):
+            args.append(f"--device={self.device['type']}")
+        if self.device.get("ecid"):
+            args.append(f"--ecid={self.device['ecid']}")
+        return args
+
+    def open_menu(self):
+        if not self.device.get("type"):
+            self.status.set_text("先插设备，菜单才会出来。")
+            return
+        if self.process and self.process.poll() is None:
+            self.status.set_text("脚本还在跑，先停止或等它结束。")
+            return
+        if not self.toolchain_ready():
+            self.status.set_text("先准备工具链。")
+            return
+        self.run_command(self.base_args(), "主菜单")
+
+    def prepare(self):
+        if not self.ensure_workspace():
+            return
+        deps = os.path.join(self.kit_dir, "bin", "deps-linux.sh")
+        if not os.path.exists(deps):
+            self.status.set_text("包里缺少 deps-linux.sh")
+            return
+        self.run_command(["bash", deps], "下载工具链", cwd=os.path.join(self.kit_dir, "bin"))
+
+    def run_command(self, cmd, title, cwd=None):
+        self.append(f"\n=== {title} ===\n$ {' '.join(cmd)}\n")
+        self.last_prompt = ""
+        self.tail = ""
+        self.using_pty = True
+        try:
+            self.master, slave = pty.openpty()
+            self.process = subprocess.Popen(
+                cmd, cwd=cwd or self.kit_dir, stdin=slave, stdout=slave, stderr=slave,
+                env=self.env_for_kit(), start_new_session=True, close_fds=True)
+            os.close(slave)
+        except OSError:
+            self.using_pty = False
+            try:
+                self.process = subprocess.Popen(
+                    cmd, cwd=cwd or self.kit_dir, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, bufsize=1,
+                    env=self.env_for_kit(), start_new_session=True)
+            except Exception as error:
+                self.status.set_text(f"启动失败：{error}")
+                return
+        except Exception as error:
+            self.status.set_text(f"启动失败：{error}")
+            return
+        self.stop_button.set_sensitive(True)
+        self.menu_button.set_sensitive(False)
+        self.status.set_text("运行中：菜单会出现在这里")
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def env_for_kit(self):
+        env = os.environ.copy()
+        env.pop("MINTUI_UPDATE_CHECK", None)
+        env["TERM"] = "xterm-256color"
+        env["NO_COLOR"] = "1"
+        return env
+
+    def pump(self):
+        if self.using_pty:
+            while True:
+                try:
+                    chunk = os.read(self.master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                GLib.idle_add(self.on_output, strip_ansi(chunk.decode("utf-8", "replace")))
+        else:
+            for line in self.process.stdout:
+                GLib.idle_add(self.on_output, strip_ansi(line))
+
+        def finish():
+            self.append("\n[脚本已结束]\n")
+            self.stop_button.set_sensitive(False)
+            self.menu_button.set_sensitive(bool(self.device.get("type")) and self.toolchain_ready())
+            self.status.set_text("脚本已退出。")
+            self.stack.set_visible_child_name("device")
+            try:
+                if self.master:
+                    os.close(self.master)
+            except OSError:
+                pass
+            self.master = None
+            self.process = None
+            return False
+
+        GLib.idle_add(finish)
+
+    # ---------- 提问解析 ----------
+    def on_output(self, text):
+        self.append(text)
+        self.tail = (self.tail + text)[-600:]
+        if self.dialog_open:
+            return False
+        line = self.tail.rstrip()
+
+        if PROMPT_SELECT in line[-40:]:
+            options = self.parse_options()
+            if options:
+                self.show_menu(options)
+            return False
+
+        if YESNO.search(line):
+            self.ask(line.splitlines()[-1], "yesno")
+            return False
+
+        if CONTINUE in line:
+            self.write_answer("")
+            return False
+
+        last = line.splitlines()[-1] if line else ""
+        if last.startswith("[Input]") and last.endswith(":"):
+            question = last.replace("[Input]", "").strip()
+            if PASSWORD.search(question):
+                self.ask(question, "password")
+            elif PATH_PROMPT.search(question):
+                self.ask(question, "path")
+            else:
+                self.ask(question, "text")
+        return False
+
+    def parse_options(self):
+        found = []
+        marks = list(re.finditer(r"(\d+)\)\s+", self.tail))
+        for index, mark in enumerate(marks):
+            end = marks[index + 1].start() if index + 1 < len(marks) else len(self.tail)
+            text = self.tail[mark.end():end].split("#?")[0]
+            text = re.sub(r"\s+", " ", text).strip()
+            if text:
+                found.append((int(mark.group(1)), text))
+        found.sort(key=lambda item: item[0])
+        options = []
+        for _, text in found:
+            if text not in options:
+                options.append(text)
+        return options
+
+    def ask(self, question, kind):
+        signature = f"{kind}:{question}"
+        if signature == self.last_prompt:
+            return
+        self.last_prompt = signature
+        self.dialog_open = True
+
+        def show():
+            dialog = PromptDialog(self, question, kind)
+            response = dialog.run()
+            answer = dialog.answer
+            dialog.destroy()
+            self.dialog_open = False
+            if response != Gtk.ResponseType.OK or answer is None:
+                self.status.set_text("已取消，脚本可能还在等输入。")
+                return False
+            self.write_answer(answer)
+            return False
+
+        GLib.idle_add(show)
+
+    def show_menu(self, options, title=None, hint=None):
+        for child in list(self.menu_list.get_children()):
+            self.menu_list.remove(child)
+        device_type = self.device.get("type", "")
+        name = self.names.get(device_type, device_type)
+        self.menu_title.set_markup(
+            f"<span size='20000' weight='bold'>{title or '主菜单'}</span>"
+            f"<span size='11000' foreground='#7E8C87'>　{name}　{device_type}</span>")
+        self.menu_hint.set_text(hint or "以下选项是脚本按这台设备和当前模式给出的。")
+        for index, text in enumerate(options, start=1):
+            button = Gtk.Button()
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_size_request(-1, 46)
+            label = Gtk.Label()
+            label.set_markup(f"<span size='13000'>{index}.  {text}</span>")
+            label.set_xalign(0)
+            button.add(label)
+            button.connect("clicked", self.on_menu_pick, index, text)
+            self.menu_list.pack_start(button, False, False, 0)
+        self.menu_list.show_all()
+        self.stack.set_visible_child_name("menu")
+
+    def on_menu_pick(self, _button, index, text):
+        self.write_answer(str(index))
+        self.menu_hint.set_text(f"已选择：{text}　·　等待脚本下一步…")
+
+    def write_answer(self, text):
+        self.append(f"» {text}\n")
+        try:
+            if self.using_pty and self.master:
+                os.write(self.master, (text + "\n").encode("utf-8"))
+            elif self.process and self.process.stdin:
+                self.process.stdin.write(text + "\n")
+                self.process.stdin.flush()
+        except Exception as error:
+            self.status.set_text(f"回传失败：{error}")
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            try:
+                os.killpg(os.getpgid(self.process.pid), 15)
+                self.status.set_text("已请求停止。")
+            except Exception as error:
+                self.status.set_text(f"停止失败：{error}")
+
+    # ---------- 手动更新 ----------
+    def check_update(self):
+        self.update_button.set_sensitive(False)
+        self.status.set_text("正在比对版本…")
+
+        def worker():
+            try:
+                request = urllib.request.Request(API, headers={"User-Agent": "mint-legacykit"})
+                with urllib.request.urlopen(request, timeout=15) as response:
+                    data = json.loads(response.read().decode("utf-8"))
+                GLib.idle_add(self.update_result, (data.get("target_commitish") or "")[:7],
+                              data.get("name") or "", self.kit_version.get("commit", ""))
+            except Exception as error:
+                message = str(error) or type(error).__name__
+                GLib.idle_add(lambda: self.status.set_text(f"检查更新失败：{message}") and False)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def update_result(self, latest, name, current):
+        self.update_button.set_sensitive(True)
+        if latest and current and latest[:7] == current[:7]:
+            self.status.set_text(f"已是最新（{current}）。")
+            return False
+        self.append(f"\n[更新] 有新版本 {name}（{latest}），当前 {current}。\n"
+                    "不自动拉仓库；用新包覆盖：sudo mint install mint-legacykit-*.mint\n")
+        self.status.set_text(f"有新版 {latest}，需要换新包。")
+        return False
+
+
+def main():
+    win = KitWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    win.present()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

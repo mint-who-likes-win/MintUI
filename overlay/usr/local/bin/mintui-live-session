@@ -1,0 +1,25 @@
+#!/bin/sh
+# MintUI live 会话：只有安装器，没有试用桌面
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=MintUI
+
+LOG=/tmp/mintui-install.log
+printf '[live] starting the installer directly (no trial desktop)\n' | tee -a "$LOG" > /dev/ttyS0 2>/dev/null
+
+# 等 udev 把 USB / I2C 设备枚举完，否则 X 起来时可能一个指针设备都没有
+udevadm settle --timeout=8 2>/dev/null || true
+# 预热触屏与常见 USB 无线网卡驱动（不写死在配置里，能加载就加载）
+for m in i2c-hid i2c-hid-acpi hid-multitouch hid-elan wacom wacom-wacom \
+         r8188eu rtl8192cu rtl8xxxu mt7601u mt76x0u mt76x2u mt7663u mt7921u \
+         ath9k-htc carl9170 zd1201; do
+    modprobe "$m" 2>/dev/null || true
+done
+sleep 1
+# 没有 DRM 设备就没有硬件 GL，强制软件渲染，保证安装器能画出来
+if [ ! -e /dev/dri/card0 ]; then
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GALLIUM_DRIVER=llvmpipe
+fi
+
+exec /usr/local/bin/mintui-install

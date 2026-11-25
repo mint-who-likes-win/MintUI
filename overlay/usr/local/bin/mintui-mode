@@ -1,0 +1,3 @@
+#!/bin/sh
+# 输出 live（试用）或 installed（已装到硬盘）
+[ -e /etc/mintui-live ] && echo live || echo installed

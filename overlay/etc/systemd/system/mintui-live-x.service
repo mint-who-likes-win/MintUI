@@ -1,0 +1,24 @@
+[Unit]
+Description=MintUI Live session (desktop + installer)
+After=systemd-user-sessions.service network.target dbus.service
+Wants=dbus.service
+# 升级模式 / 安全图形模式不起 Live 安装会话
+ConditionKernelCommandLine=!mintui.upgrade=1
+ConditionKernelCommandLine=!mintui.safegfx=1
+# 只在 live 环境跑；装到硬盘后安装器会删掉这个标记
+ConditionPathExists=/etc/mintui-live
+
+[Service]
+Type=simple
+TTYPath=/dev/tty1
+TTYReset=no
+TTYVHangup=no
+Environment=XDG_SESSION_TYPE=x11
+Environment=XDG_CURRENT_DESKTOP=MintUI
+ExecStart=/usr/bin/startx /usr/local/bin/mintui-live-session -- :0 vt1 -nolisten tcp
+Restart=no
+StandardInput=tty
+StandardOutput=journal
+
+[Install]
+WantedBy=multi-user.target

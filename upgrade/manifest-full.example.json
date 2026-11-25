@@ -1,0 +1,17 @@
+{
+  "format": "mintup",
+  "product": "MintUI",
+  "kind": "upgrade-full",
+  "from_version": "1.0 Plus",
+  "version": "1.0 Pro (v23 bad cherry)",
+  "version_id": "23",
+  "arch": "amd64",
+  "channel": "internal-beta",
+  "build_time": "2026-11-23T19:54:00+0800",
+  "notes": "整块根文件系统替换：写入新的 live 引导项，旧系统保留在磁盘上可回退",
+  "rootfs": {
+    "path": "rootfs/filesystem.squashfs",
+    "size": 1643581440,
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

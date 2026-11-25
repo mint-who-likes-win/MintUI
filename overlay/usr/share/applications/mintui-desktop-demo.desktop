@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 桌面（演示）
+Name[en]=MintUI Desktop (demo)
+Comment=自研桌面外壳预览
+Exec=mint-shell --windowed
+Icon=mintui-logo
+Terminal=false
+Categories=System;DesktopSettings;
+Keywords=MintUI;desktop;demo;
+X-MintUI-Demo=true

@@ -1,0 +1,202 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""MintUI 内测反馈工具
+
+把系统信息、内核日志、硬件清单、失败服务、包列表打成一份 tar.gz，
+内测用户直接把这个文件发到群里，开发者不用再反复追问环境。
+用法：图形界面直接运行；命令行加 --cli 只在当前目录生成报告。
+"""
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+
+import os
+import socket
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+
+GROUP = "823159083"
+
+# (报告内文件名, shell 命令, 最大字符数)
+JOBS = [
+    ("os-release.txt", "cat /etc/os-release 2>&1", 20000),
+    ("mintui-release.txt", "cat /etc/mintui-release 2>&1; echo; cat /etc/mintui/release.json 2>&1", 20000),
+    ("uname.txt", "uname -a; echo; cat /proc/version 2>&1", 20000),
+    ("cpu.txt", "lscpu 2>&1", 60000),
+    ("memory.txt", "free -h 2>&1; echo; head -20 /proc/meminfo", 40000),
+    ("disk.txt", "df -h 2>&1; echo; lsblk -a 2>&1", 80000),
+    ("pci.txt", "lspci -nn 2>&1; echo; lspci -k 2>&1", 150000),
+    ("usb.txt", "lsusb 2>&1", 40000),
+    ("modules.txt", "lsmod 2>&1", 200000),
+    ("failed-units.txt", "systemctl --failed --no-pager 2>&1", 60000),
+    ("dmesg.txt", "dmesg -T 2>&1 || dmesg 2>&1", 1600000),
+    ("journal.txt", "journalctl -b -q --no-pager 2>&1", 4000000),
+    ("packages-dpkg.txt", "dpkg -l 2>&1", 2000000),
+    ("packages-mint.txt", "mint list 2>&1", 60000),
+    ("desktop.txt", "cat /etc/mintui/desktop.conf 2>&1; echo; gnome-shell --version 2>&1; echo $XDG_CURRENT_DESKTOP", 20000),
+    ("mintui-driver.log", "cat /var/log/mintui-driver.log 2>&1", 400000),
+    ("xorg.log", "cat /var/log/Xorg.0.log 2>&1", 400000),
+    ("grub.cfg", "cat /boot/grub/grub.cfg 2>&1", 200000),
+    ("modprobe.txt", "cat /etc/modprobe.d/*.conf 2>&1", 60000),
+    ("boot-units.txt", "journalctl -b -q --no-pager -u mintui-bootwatch -u mintui-driver 2>&1", 300000),
+]
+
+
+def run_job(command, limit):
+    """跑一条收集命令，超时或异常都写成文本，不让整包失败。"""
+    try:
+        p = subprocess.run(["bash", "-lc", command], capture_output=True,
+                           text=True, timeout=45)
+        out = (p.stdout or "")
+        if p.stderr:
+            out += "\n[stderr]\n" + p.stderr
+    except subprocess.TimeoutExpired:
+        out = "[超时：45 秒未返回]\n"
+    except Exception as exc:  # noqa: BLE001
+        out = "[执行失败] %s\n" % exc
+    return out[:limit]
+
+
+def collect(workdir, progress=None):
+    with open(os.path.join(workdir, "README.txt"), "w", encoding="utf-8") as fh:
+        fh.write("生成时间: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        fh.write("主机名: %s\n" % socket.gethostname())
+        fh.write("内核: %s\n" % os.uname().release)
+        fh.write("架构: %s\n" % os.uname().machine)
+        fh.write("内测群: %s\n\n" % GROUP)
+        fh.write("这是 MintUI 内测反馈工具自动生成的诊断包。\n")
+        fh.write("把整个 tar.gz 发到内测群 %s，开发者可直接定位问题。\n" % GROUP)
+        fh.write("包含：系统版本、硬件清单、内核日志、失败服务、已装包列表；\n")
+        fh.write("不包含个人文件，不含明文密码。\n")
+    total = len(JOBS)
+    for i, (name, cmd, limit) in enumerate(JOBS):
+        data = run_job(cmd, limit)
+        with open(os.path.join(workdir, name), "w", encoding="utf-8", errors="ignore") as fh:
+            fh.write(data)
+        if progress:
+            progress((i + 1) / float(total), name)
+    return workdir
+
+
+def package(workdir):
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    host = socket.gethostname().replace("/", "-")
+    name = "mintui-report-%s-%s.tar.gz" % (host, ts)
+    out = os.path.join(os.path.expanduser("~"), name)
+    with tarfile.open(out, "w:gz") as tar:
+        tar.add(workdir, arcname="mintui-report")
+    return out
+
+
+def make_report(progress=None):
+    workdir = tempfile.mkdtemp(prefix="mintui-report-")
+    collect(workdir, progress)
+    return package(workdir)
+
+
+CSS = b"""
+window { background: #101B16; }
+label.title { color: #E3F1E9; font-size: 22px; font-weight: 800; }
+label.sub { color: #9DB3A8; font-size: 13px; }
+label.group { color: #8FBF45; font-size: 20px; font-weight: 800; }
+button.act { background: #2F9E7E; color: #ffffff; border: none; border-radius: 10px;
+             padding: 10px 26px; font-weight: 700; }
+button.act:hover { background: #35B08C; }
+"""
+
+
+class Window(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="内测反馈 · 生成诊断包")
+        self.set_default_size(580, 380)
+        self.set_border_width(22)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        icon = Gtk.Image()
+        for path in ("/usr/share/pixmaps/mintui-logo-mark.png",
+                     "/usr/lib/mintui/icons/hicolor/256x256/apps/mintui.png"):
+            try:
+                icon.set_from_file(path)
+                self.set_icon_from_file(path)
+                break
+            except Exception:
+                continue
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(box)
+
+        t = Gtk.Label(label="生成内测诊断包", xalign=0)
+        t.get_style_context().add_class("title")
+        box.pack_start(t, False, False, 0)
+
+        d = Gtk.Label(xalign=0, wrap=True)
+        d.set_text("收集系统版本、硬件清单、内核与开机日志、失败服务、已装包列表，"
+                   "打成一份 tar.gz。不包含你的个人文件，也不包含明文密码。")
+        d.get_style_context().add_class("sub")
+        box.pack_start(d, False, False, 0)
+
+        g = Gtk.Label(label="内测交流群  " + GROUP, xalign=0)
+        g.get_style_context().add_class("group")
+        box.pack_start(g, False, False, 0)
+
+        self.status = Gtk.Label(label="", xalign=0, wrap=True)
+        self.status.get_style_context().add_class("sub")
+        box.pack_start(self.status, False, False, 0)
+
+        nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.spin = Gtk.Spinner()
+        nav.pack_start(self.spin, False, False, 0)
+        self.btn = Gtk.Button(label="生成诊断包")
+        self.btn.get_style_context().add_class("act")
+        self.btn.connect("clicked", self.on_click)
+        nav.pack_end(self.btn, False, False, 0)
+        box.pack_end(nav, False, False, 0)
+        self.show_all()
+
+    def on_click(self, *_a):
+        self.btn.set_sensitive(False)
+        self.spin.start()
+        self.status.set_text("正在收集……")
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def work(self):
+        def prog(frac, name):
+            GLib.idle_add(self.status.set_text,
+                          "已收集 %d%%（%s）" % (int(frac * 100), name))
+        try:
+            out = make_report(prog)
+        except Exception as exc:  # noqa: BLE001
+            GLib.idle_add(self.failed, str(exc))
+            return
+        GLib.idle_add(self.done, out)
+
+    def failed(self, msg):
+        self.spin.stop()
+        self.btn.set_sensitive(True)
+        self.status.set_text("生成失败：%s" % msg)
+
+    def done(self, out):
+        self.spin.stop()
+        self.btn.set_sensitive(True)
+        self.btn.set_label("再生成一份")
+        self.status.set_text("已生成：\n%s\n\n把这个文件发到内测群 %s。" % (out, GROUP))
+
+
+def main():
+    if "--cli" in sys.argv:
+        out = make_report(lambda f, n: print("%3d%% %s" % (int(f * 100), n)))
+        print("报告已生成:", out)
+        return
+    win = Window()
+    win.connect("destroy", Gtk.main_quit)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

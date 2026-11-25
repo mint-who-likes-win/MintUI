@@ -1,0 +1,81 @@
+#!/bin/sh
+# MintUI 开机看门狗（第三版）
+#
+# 计数只在"上次确实是从 MintUI 的菜单项启动的"前提下才 +1（boot_pending 标记），
+# 从 Windows 或别的系统启动再回来，不会平白多记一次。
+#
+# 判定"这次开机失败了"的唯一证据是：进了 MintUI、但没在 mintui-bootwatch 的
+# 停滞窗口内写回 boot_success=1。卡在 initramfs（root 都挂不上）也算，因为
+# pending 是 GRUB 菜单项写的，那时系统还没起来。
+#
+# 连续 3 次失败后默认项锁死在诊断模式（try 到 3 就不再涨，避免 3-1-3-1 来回跳）。
+
+ENVF=/boot/grub/grubenv
+if [ -f "$ENVF" ] && command -v grub-editenv >/dev/null 2>&1; then
+    LIST=$(grub-editenv "$ENVF" list 2>/dev/null)
+    printf '%s\n' "$LIST" | grep -q '^boot_success='   || grub-editenv "$ENVF" set boot_success=1 2>/dev/null || true
+    printf '%s\n' "$LIST" | grep -q '^boot_try='       || grub-editenv "$ENVF" set boot_try=0 2>/dev/null || true
+    printf '%s\n' "$LIST" | grep -q '^boot_pending='   || grub-editenv "$ENVF" set boot_pending=0 2>/dev/null || true
+fi
+
+cat <<'GRUBLOGIC'
+if [ -n "${have_grubenv}" ]; then
+  if [ -s /boot/grub/grubenv ]; then
+    load_env
+    if [ "${boot_success}" = "1" ]; then
+      set boot_success=0
+      set boot_try=0
+      set boot_pending=0
+      save_env boot_success boot_try boot_pending
+    else
+      if [ "${boot_pending}" = "1" ]; then
+        if [ "${boot_try}" = "2" ]; then
+          set boot_try=3
+        elif [ "${boot_try}" = "1" ]; then
+          set boot_try=2
+        elif [ "${boot_try}" = "3" ]; then
+          set boot_try=3
+        else
+          set boot_try=1
+        fi
+        save_env boot_try
+      fi
+      set boot_pending=0
+      save_env boot_pending
+    fi
+  fi
+fi
+GRUBLOGIC
+
+K=$(ls /boot/vmlinuz-* 2>/dev/null | grep -v rescue | head -1)
+I=$(ls /boot/initrd.img-* 2>/dev/null | grep -v rescue | head -1)
+RK=/boot/mintui/vmlinuz-rescue
+RI=/boot/mintui/initrd-rescue
+[ -n "$K" ] || exit 0
+[ -n "$I" ] || exit 0
+
+cat <<MENU
+
+menuentry "MintUI 1.0 Pro DEV (Start)" --id mintui-main {
+    set boot_pending=1
+    save_env boot_pending
+    if [ "${boot_try}" = "3" ]; then
+        if [ -f $RK ]; then
+            if [ -f $RI ]; then
+                linux $RK root=LABEL=MintUI rw mintui.diag=1 systemd.unit=multi-user.target panic=10 plymouth.enable=0 quiet loglevel=6
+                initrd $RI
+            else
+                linux $K root=LABEL=MintUI rw mintui.diag=1 systemd.unit=multi-user.target panic=10 plymouth.enable=0 quiet loglevel=6
+                initrd $I
+            fi
+        else
+            linux $K root=LABEL=MintUI rw mintui.diag=1 systemd.unit=multi-user.target panic=10 plymouth.enable=0 quiet loglevel=6
+            initrd $I
+        fi
+    else
+        linux $K root=LABEL=MintUI ro splash panic=10 quiet i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0 i915.enable_dpcd_backlight=0
+        initrd $I
+    fi
+}
+
+MENU

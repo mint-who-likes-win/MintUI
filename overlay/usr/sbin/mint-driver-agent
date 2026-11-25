@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""MintUI 驱动自动匹配 agent。
+
+流程：发现 PCI/USB 硬件 -> 按映射表确定固件/驱动包 -> 等待联网
+-> 跳过已装项 -> apt 安装 -> 写状态并通知桌面。
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+
+MAP_PATH = "/usr/share/mintui/drivers.map"
+STATE_PATH = "/var/lib/mintui/driver-state.json"
+LOG_PATH = "/var/log/mint-driver-agent.log"
+MAX_WAIT_SECONDS = 300
+POLL_SECONDS = 10
+
+_PCI_RE = re.compile(r"\[([0-9a-f]{4}):([0-9a-f]{4})\]")
+_USB_RE = re.compile(r"ID\s+([0-9a-f]{4}):([0-9a-f]{4})")
+
+
+def log(message: str):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + message
+    with open(LOG_PATH, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    print(line)
+
+
+def run(command: str, check: bool = False):
+    result = subprocess.run(command, shell=True, capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise RuntimeError(f"命令失败: {command}\n{result.stderr}")
+    return result.stdout, result.returncode
+
+
+def discover_hardware() -> dict:
+    devices = {"pci": set(), "usb": set()}
+    if shutil.which("lspci"):
+        out, _ = run("lspci -nn")
+        for vendor, device in _PCI_RE.findall(out):
+            devices["pci"].add(f"{vendor}:{device}")
+            devices["pci"].add(vendor)
+    if shutil.which("lsusb"):
+        out, _ = run("lsusb")
+        for vendor, device in _USB_RE.findall(out):
+            devices["usb"].add(f"{vendor}:{device}")
+            devices["usb"].add(vendor)
+    return {"pci": sorted(devices["pci"]), "usb": sorted(devices["usb"])}
+
+
+def select_packages(hardware: dict, mapping: dict) -> list:
+    selected = []
+    reasons = {}
+    for bus in ("pci", "usb"):
+        table = mapping.get(bus, {})
+        for identifier in hardware[bus]:
+            entry = table.get(identifier)
+            if not entry:
+                continue
+            for package in entry.get("packages", []):
+                if package not in selected:
+                    selected.append(package)
+                reasons.setdefault(package, []).append(
+                    f"{bus}:{identifier} {entry.get('note', '')}".strip())
+    return selected, reasons
+
+
+def package_installed(name: str) -> bool:
+    out, code = run(f"dpkg-query -W -f='${{Status}}' {name}")
+    return "install ok installed" in out
+
+
+def wait_for_network() -> bool:
+    deadline = time.time() + MAX_WAIT_SECONDS
+    while time.time() < deadline:
+        out, code = run("ip route show")
+        if out.strip():
+            probe, probe_code = run("curl -sI --max-time 8 https://deb.debian.org/")
+            if probe_code == 0:
+                return True
+        time.sleep(POLL_SECONDS)
+    return False
+
+
+def notify_user(summary: str, body: str):
+    if not shutil.which("notify-send"):
+        return
+    out, _ = run("loginctl list-users --no-legend")
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        uid, user = parts[0], parts[1]
+        runtime = f"/run/user/{uid}"
+        if not os.path.isdir(runtime):
+            continue
+        env = dict(os.environ, XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus")
+        subprocess.run(["notify-send", summary, body], env=env, capture_output=True)
+
+
+def main():
+    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+    with open(MAP_PATH, "r", encoding="utf-8") as handle:
+        mapping = json.load(handle)
+
+    hardware = discover_hardware()
+    log(f"发现硬件标识: PCI {len(hardware['pci'])} 个, USB {len(hardware['usb'])} 个")
+
+    packages, reasons = select_packages(hardware, mapping)
+    pending = [p for p in packages if not package_installed(p)]
+    log(f"匹配包: {packages or '无'}；待安装: {pending or '无'}")
+
+    state = {"hardware": hardware, "matched": packages, "reasons": reasons,
+             "installed": [], "skipped": [p for p in packages if p not in pending]}
+
+    if not pending:
+        state["status"] = "nothing_to_do"
+        with open(STATE_PATH, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, indent=2, ensure_ascii=False)
+        log("所有匹配驱动均已安装，无需操作。")
+        return 0
+
+    if not wait_for_network():
+        state["status"] = "network_timeout"
+        with open(STATE_PATH, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, indent=2, ensure_ascii=False)
+        log("等待网络超时，驱动未安装。")
+        return 1
+
+    run("apt-get update", check=False)
+    failed = []
+    for package in pending:
+        _out, code = run(f"DEBIAN_FRONTEND=noninteractive apt-get install -y {package}")
+        if code == 0 and package_installed(package):
+            state["installed"].append(package)
+            log(f"已安装: {package}（{'; '.join(reasons.get(package, []))}）")
+        else:
+            failed.append(package)
+            log(f"安装失败: {package}")
+
+    state["failed"] = failed
+    state["status"] = "completed" if not failed else "partial"
+    with open(STATE_PATH, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, indent=2, ensure_ascii=False)
+
+    notify_user("MintUI 驱动匹配完成",
+                f"已安装 {len(state['installed'])} 个，失败 {len(failed)} 个。详见 {LOG_PATH}")
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

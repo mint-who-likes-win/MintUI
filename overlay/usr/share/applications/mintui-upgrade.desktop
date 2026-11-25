@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=系统升级
+Comment=从本地 ISO 或升级包升级 MintUI
+Exec=/usr/local/bin/mintui-upgrade
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mintui-upgrade.png
+Terminal=false
+Categories=System;

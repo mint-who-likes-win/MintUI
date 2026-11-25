@@ -1,0 +1,8 @@
+[Unit]
+Description=MintUI user avatar setup
+After=accounts-daemon.service local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mintui-avatar
+[Install]
+WantedBy=multi-user.target
