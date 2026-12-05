@@ -3,6 +3,11 @@
 set -e
 cd "$(dirname "$0")"
 R="$PWD/base"
+# 底座不存在就先引导，见 build/bootstrap.sh
+if [ ! -d "$R/etc" ]; then
+  echo "缺少底座 $R —— 先跑：sudo bash build/bootstrap.sh base gui" >&2
+  exit 1
+fi
 OUT="$PWD/iso-pro"
 mkdir -p "$PWD/out"
 
