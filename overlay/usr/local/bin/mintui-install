@@ -11,7 +11,7 @@ from gi.repository import Gtk, Gdk, GLib, Pango, GdkPixbuf
 APP = "MintUI 安装器"
 TARGET = "/target"
 SWAP_FILE_MB = 2048
-MIN_DISK_GB = 8
+MIN_DISK_GB = 16
 MIN_PART_GB = 6
 
 TZ_LIST = [
@@ -79,9 +79,10 @@ WantedBy=multi-user.target
 
 STEPS = [
     ("welcome", "欢迎"),
-    ("network", "联网"),
+    ("profile", "设备档位"),
     ("desktop", "桌面"),
     ("session", "显示"),
+    ("extras", "功能组件"),
     ("drivers", "驱动"),
     ("disk", "磁盘"),
     ("account", "账户"),
@@ -106,6 +107,43 @@ DRV_MAP = [
     ("10de:", "0300", "firmware-misc-nonfree", "NVIDIA 显卡"),
     ("10de:", "0302", "firmware-misc-nonfree", "NVIDIA 显卡"),
 ]
+
+# 设备档位：一台破烂机器和一台好机器，装法不该一样
+PROFILES = [
+    ("low", "老机器 / 低配",
+     "≤4 GB 内存、核显、eMMC 或机械盘。默认 GNOME + X11，关动画、上 zram、swap 1 GB。",
+     dict(swap=1024, zram=True, anim=False, desktop="gnome", session="x11")),
+    ("mid", "主流 / 常规",
+     "8~16 GB 内存、SSD。默认 GNOME，保留动画，swap 2 GB + zram。",
+     dict(swap=2048, zram=True, anim=True, desktop="gnome", session="wayland")),
+    ("high", "高配 / 工作站",
+     "≥16 GB 内存、独显或高分屏。GNOME + Wayland，swap 4 GB，另开 fstrim 与性能档。",
+     dict(swap=4096, zram=False, anim=True, desktop="gnome", session="wayland")),
+]
+PROFILE_MAP = {k: d for k, _, _, d in PROFILES}
+PROFILE_NAME = {k: n for k, n, _, _ in PROFILES}
+
+# 安装器可选组件：都从镜像内的离线 apt 仓库装，装不上就记一条警告，不中止
+EXTRAS = [
+    ("dev", "开发工具链", "build-essential、git、python3-pip、gdb、cmake",
+     "build-essential git python3-pip python3-venv gdb cmake"),
+    ("office", "办公套件", "LibreOffice 文字 / 表格 / 演示",
+     "libreoffice-writer libreoffice-calc libreoffice-impress"),
+    ("ime", "中文输入法", "fcitx5 + 中文引擎 + 配置工具，装完注销生效",
+     "fcitx5 fcitx5-chinese-addons fcitx5-config-qt im-config"),
+    ("remote", "远程登录", "openssh-server，装好即可 ssh 进来",
+     "openssh-server"),
+    ("containers", "容器", "podman（无守护进程，比 docker 更适合桌面）",
+     "podman"),
+    ("media", "多媒体", "mpv + ffmpeg，硬解看片、转码",
+     "mpv ffmpeg"),
+    ("fonts", "扩展字体", "Noto CJK 全字重 + 等宽字体，写代码/排版更舒服",
+     "fonts-noto-cjk fonts-noto-mono"),
+    ("tools", "系统工具", "htop、iftop、strace、lsof、zip/unzip、zstd",
+     "htop iftop strace lsof zip unzip zstd"),
+]
+EXTRA_MAP = {k: (t, d, p) for k, t, d, p in EXTRAS}
+
 
 def detect_drivers():
     """返回 [(包名, 说明)]，按 lspci 的厂商:设备号匹配。"""
@@ -195,6 +233,33 @@ def human(n):
             return "%.1f%s" % (n, u)
         n /= 1024.0
     return "%.1fP" % n
+
+
+def hw_summary():
+    """给欢迎页一张硬件小卡：装之前先让用户看见这台机器是什么。"""
+    rows = []
+    try:
+        cpu = out("lscpu | grep -m1 'Model name' | cut -d: -f2-").strip() or out("cat /proc/device-tree/model 2>/dev/null").strip() or "未知"
+        cores = out("nproc").strip()
+        mem = int(open("/proc/meminfo").read().split()[1]) // 1024
+        fw = "UEFI" if os.path.isdir("/sys/firmware/efi") else "传统 BIOS"
+        gpu = out("lspci 2>/dev/null | grep -m2 -E 'VGA|3D|Display' | sed 's/.*: / /' | tr '\\n' ';'").strip() or "板载/未知"
+        net = out("lspci 2>/dev/null | grep -m2 -E 'Network|Wireless' | sed 's/.*: / /' | tr '\\n' ';'").strip() or "未知"
+        bat = out("ls /sys/class/power_supply 2>/dev/null | grep -i bat | head -1").strip()
+        disks = [d for d in list_disks() if not d.get("live")]
+        dsz = sum(d["size"] for d in disks) / 1024 ** 3
+        rows.append("处理器  %s（%s 线程）" % (cpu[:48], cores))
+        rows.append("内存    %d MiB" % mem)
+        rows.append("磁盘    %d 块，合计 %.0f GB" % (len(disks), dsz))
+        rows.append("固件    %s" % fw)
+        rows.append("显卡    %s" % gpu[:60])
+        rows.append("网络    %s" % net[:60])
+        rows.append("电池    %s" % ("有（笔记本）" if bat else "无（台机/虚拟机）"))
+        rec = "low" if mem < 5200 else ("high" if mem >= 15000 else "mid")
+        rows.append("建议档位 %s" % {"low": "老机器（省内存优先）", "mid": "主流", "high": "高配"}[rec])
+    except Exception as e:  # noqa: BLE001
+        rows.append("硬件信息读取失败：%s" % e)
+    return rows
 
 
 def list_disks():
@@ -299,7 +364,9 @@ class Installer(threading.Thread):
         super().__init__(daemon=True)
         self.cfg = cfg
         self.ui = ui
-        self.total_steps = 13
+        self.total_steps = 14
+        self.preset = PROFILE_MAP.get(cfg.get("profile") or "mid", PROFILE_MAP["mid"])
+        self.swap_mb = int(self.preset.get("swap", 2048))
 
     def emit(self, frac, text, sub=""):
         GLib.idle_add(self.ui.on_progress, frac, text, sub)
@@ -467,16 +534,14 @@ class Installer(threading.Thread):
                 os.remove(TARGET + f)
             except Exception:
                 pass
-        # 装完就不再是试用镜像：改 release 标记，否则 mintfetch 等仍显示「试用模式」
-        try:
-            with open(TARGET + "/etc/mintui-release", "w") as rf:
-                rf.write("version=1.0 Pro\nvariant=installed\n")
-        except Exception:
-            pass
 
         # 6 桌面环境（从 ISO 内本地 apt 仓库离线安装）
         self.step(6, "安装桌面环境", "%s · %s" % (self.cfg.get("desktop"), self.cfg.get("session")))
         self.install_desktop()
+
+        # 6.5 功能组件
+        if self.cfg.get("extras"):
+            self.install_extras()
 
         # 7 驱动固件
         if self.cfg.get("drivers"):
@@ -495,17 +560,18 @@ class Installer(threading.Thread):
             f.write("/swapfile none swap sw 0 0\n")
 
         # 7 swapfile
-        self.step(9, "创建交换文件", "%d MiB" % SWAP_FILE_MB)
+        self.step(9, "创建交换文件", "%d MiB" % self.swap_mb)
         swp = TARGET + "/swapfile"
-        run("fallocate -l %dM %s" % (SWAP_FILE_MB, swp))
+        run("fallocate -l %dM %s" % (self.swap_mb, swp))
         if not os.path.exists(swp) or os.path.getsize(swp) == 0:
-            sh("dd if=/dev/zero of=%s bs=1M count=%d status=none" % (swp, SWAP_FILE_MB))
+            sh("dd if=/dev/zero of=%s bs=1M count=%d status=none" % (swp, self.swap_mb))
         sh("chmod 600 " + swp)
         sh("mkswap -q " + swp)
 
         # 8 系统配置
         self.step(10, "系统配置", "主机名/时区/键盘/用户")
         self.configure()
+        self.apply_profile()
 
         # 9 GRUB 写入
         self.step(11, "安装引导程序", "GRUB → MBR")
@@ -519,27 +585,23 @@ class Installer(threading.Thread):
 
     DE_PKGS = {
         "gnome": ["gnome-core", "gnome-terminal", "gnome-tweaks", "gdm3"],
-        "kde": ["kde-plasma-desktop", "plasma-workspace-wayland", "sddm",
-                "kde-config-gtk-style", "breeze-gtk-theme"],
-        "xfce": ["xfce4", "xfce4-terminal", "thunar", "lightdm",
-                 "lightdm-gtk-greeter"],
-        "cinnamon": ["cinnamon", "nemo", "lightdm", "lightdm-gtk-greeter"],
-        "mintdesk": ["mintui-desktop-demo", "lightdm", "lightdm-gtk-greeter"],
+        # Debian 12 仓库没有 labwc，Wayland 侧用 sway 当合成器（镜像内已带），
+        # 显示管理器用 GDM（lightdm 不支持 Wayland 会话）。
+        "mintdesk": ["mintui-desktop-demo", "sway", "swaybg", "swayidle"],
     }
-    DE_NAMES = {"gnome": "GNOME", "kde": "KDE Plasma",
-                "xfce": "XFCE", "cinnamon": "Cinnamon",
-                "mintdesk": "Mint Shelf"}
+    DE_NAMES = {"gnome": "GNOME", "mintdesk": "Mint Shelf（实验性）"}
     # lightdm 的 user-session 要写 xsessions 里 .desktop 的名字，不一定等于桌面 id
     DE_SESSION = {"mintdesk": "mintui"}
     DE_PROBE = {"gnome": ("/usr/bin/gnome-shell", "/usr/bin/gnome-session"),
                 "kde": ("/usr/bin/startplasma-x11",),
                 "xfce": ("/usr/bin/xfce4-session",),
                 "cinnamon": ("/usr/bin/cinnamon",),
-                "mintdesk": ("/usr/bin/mintui-desktop-demo",)}
+                "mintdesk": ("/usr/bin/mint-shelf", "/usr/bin/sway")}
 
     def find_local_repo(self):
-        for c in ("/run/mintui-repo", "/run/live/medium/mintui-repo",
-                  "/cdrom/mintui-repo", "/media/cdrom/mintui-repo"):
+        for c in ("/opt/mintui-repo", "/run/mintui-repo", "/lib/live/mount/medium/mintui-repo",
+                  "/run/live/medium/mintui-repo", "/cdrom/mintui-repo",
+                  "/media/cdrom/mintui-repo"):
             if os.path.isdir(c):
                 return c
         return None
@@ -629,6 +691,51 @@ class Installer(threading.Thread):
             pass
         self.log("桌面安装完成")
 
+    def chroot_apt(self, pkgs, label):
+        """在目标系统里用镜像内的离线仓库装一组包，失败只记警告。"""
+        repo = self.find_local_repo()
+        if not repo:
+            self.log("跳过 %s：找不到镜像内仓库" % label)
+            return False
+        tgt_repo = TARGET + "/mnt/mintui-repo"
+        os.makedirs(tgt_repo, exist_ok=True)
+        run("mount --bind %s %s" % (repo, tgt_repo))
+        for d in ("proc", "sys", "dev", "dev/pts", "run"):
+            os.makedirs(TARGET + "/" + d, exist_ok=True)
+            run("mount --bind /%s %s/%s" % (d, TARGET, d))
+        with open(TARGET + "/usr/sbin/policy-rc.d", "w") as f:
+            f.write("#!/bin/sh\nexit 101\n")
+        os.chmod(TARGET + "/usr/sbin/policy-rc.d", 0o755)
+        rc = run("chroot %s /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get "
+                 "-o APT::Sandbox::User=root -y --no-install-recommends install %s'"
+                 % (TARGET, " ".join(pkgs)))
+        for d in ("run", "dev/pts", "dev", "sys", "proc"):
+            run("umount -f %s/%s" % (TARGET, d))
+        run("umount -f " + tgt_repo)
+        try:
+            os.remove(TARGET + "/usr/sbin/policy-rc.d")
+        except Exception:
+            pass
+        if rc != 0:
+            self.log("! %s 有包没装上（rc=%s），其余继续" % (label, rc))
+            return False
+        self.log("+ %s 装好" % label)
+        return True
+
+    def install_extras(self):
+        picked = [k for k in (self.cfg.get("extras") or []) if k in EXTRA_MAP]
+        self.step(6, "安装功能组件", "%d 组" % len(picked))
+        ok, bad = [], []
+        for k in picked:
+            title, _desc, pkgs = EXTRA_MAP[k]
+            if self.chroot_apt(pkgs.split(), title):
+                ok.append(title)
+            else:
+                bad.append(title)
+        self.cfg["extras_ok"] = ok
+        self.cfg["extras_bad"] = bad
+        self.log("组件结果：装好 %s；跳过 %s" % ("、".join(ok) or "无", "、".join(bad) or "无"))
+
     def install_drivers(self):
         pkgs = self.cfg.get("drivers") or []
         if not pkgs:
@@ -679,6 +786,22 @@ class Installer(threading.Thread):
                 % (self.cfg.get("username", "mintui"),
                    "plasmax11" if sess == "x11" else "plasmawayland"))
             run("chroot %s systemctl enable sddm" % T)
+        elif de == "mintdesk":
+            os.makedirs(T + "/etc/gdm3", exist_ok=True)
+            p = T + "/etc/gdm3/custom.conf"
+            txt = open(p).read() if os.path.exists(p) else "[daemon]\n"
+            if "WaylandEnable" in txt:
+                txt = re.sub(r"#?\s*WaylandEnable=.*", "WaylandEnable=true", txt)
+            else:
+                txt = txt.replace("[daemon]", "[daemon]\nWaylandEnable=true", 1)
+            open(p, "w").write(txt)
+            user = self.cfg.get("username", "mintui")
+            d = T + "/var/lib/AccountsService/users"
+            os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, user), "w").write(
+                "[User]\nSession=mintui\nXSession=mintui\nSystemAccount=false\n")
+            run("chroot %s systemctl enable gdm3" % T)
+            run("chroot %s systemctl disable lightdm" % T)
         else:
             conf = T + "/etc/lightdm/lightdm.conf"
             lines = open(conf, encoding="utf-8", errors="replace").read() if os.path.exists(conf) else "[Seat:*]\n"
@@ -932,6 +1055,85 @@ class Installer(threading.Thread):
 
         self.log("已联网：驱动匹配设为自动，首次开机会自己装完，不弹窗、不按键")
 
+    def apply_profile(self):
+        """把档位落成真实配置：zram、动画、服务、dconf、fstrim。"""
+        pr = self.cfg.get("profile") or "mid"
+        preset = PROFILE_MAP.get(pr, PROFILE_MAP["mid"])
+        T = TARGET
+        os.makedirs(T + "/etc/mintui", exist_ok=True)
+        with open(T + "/etc/mintui/profile.conf", "w") as f:
+            f.write("profile=%s\nswap_mb=%d\nzram=%d\nanimations=%d\n"
+                    % (pr, self.swap_mb, 1 if preset.get("zram") else 0,
+                       1 if preset.get("anim") else 0))
+        # zram：低配/主流都开，高配不开（内存够，省 CPU）
+        if preset.get("zram"):
+            with open(T + "/usr/local/bin/mintui-zram", "w") as f:
+                f.write("""#!/bin/sh
+# MintUI zram swap：按内存 40% 设一块压缩交换区，优先于磁盘 swap
+set -e
+modprobe zram num_devices=1 2>/dev/null || exit 0
+Z=/sys/block/zram0
+[ -e "$Z/disksize" ] || exit 0
+MEM=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+SIZE=$(( MEM * 1024 * 2 / 5 ))
+echo 1 > "$Z/reset" 2>/dev/null || true
+echo zstd > "$Z/comp_algorithm" 2>/dev/null || echo lz4 > "$Z/comp_algorithm" 2>/dev/null || true
+echo "$SIZE" > "$Z/disksize"
+mkswap /dev/zram0 >/dev/null 2>&1
+swapon -p 100 /dev/zram0 2>/dev/null || true
+exit 0
+""")
+            os.chmod(T + "/usr/local/bin/mintui-zram", 0o755)
+            with open(T + "/etc/systemd/system/mintui-zram.service", "w") as f:
+                f.write("""[Unit]
+Description=MintUI zram swap
+After=systemd-modules-load.service
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/mintui-zram
+
+[Install]
+WantedBy=multi-user.target
+""")
+            os.makedirs(T + "/etc/systemd/system/multi-user.target.wants", exist_ok=True)
+            try:
+                os.symlink("/etc/systemd/system/mintui-zram.service",
+                           T + "/etc/systemd/system/multi-user.target.wants/mintui-zram.service")
+            except FileExistsError:
+                pass
+        # 动画 / 低配精简：GNOME 用 dconf 系统级默认值
+        dconf_dir = T + "/etc/dconf/db/local.d"
+        os.makedirs(dconf_dir, exist_ok=True)
+        with open(dconf_dir + "/00-mintui-profile", "w") as f:
+            if preset.get("anim"):
+                f.write("[org/gnome/desktop/interface]\nenable-animations=true\n")
+            else:
+                f.write("[org/gnome/desktop/interface]\nenable-animations=false\n"
+                        "[org/gnome/desktop/background]\npicture-uri='file:///usr/share/backgrounds/mintui/start.png'\n"
+                        "[org/gnome/shell]\nenabled-extensions=@as []\n")
+            if pr == "high":
+                f.write("\n[org/gnome/desktop/peripherals/touchpad]\ntap-to-click=true\n")
+        os.makedirs(T + "/etc/dconf/profile", exist_ok=True)
+        with open(T + "/etc/dconf/profile/user", "w") as f:
+            f.write("user-db:user\nsystem-db:local\n")
+        if pr == "high":
+            os.makedirs(T + "/etc/systemd/system/fstrim.timer.d", exist_ok=True)
+            with open(T + "/etc/systemd/system/fstrim.timer.d/override.conf", "w") as f:
+                f.write("[Timer]\nOnCalendar=weekly\n")
+        # 低配关掉明显耗内存的非必需服务（存在才关）
+        if pr == "low":
+            for unit in ("tracker-miner-fs-3.service", "tracker-miner-fs.service",
+                         "evolution-addressbook-factory.service",
+                         "evolution-calendar-factory.service",
+                         "evolution-source-registry.service"):
+                run("chroot %s systemctl disable --now %s" % (T, unit))
+        self.log("档位 %s 已应用（swap %d MiB / zram %s / 动画 %s）"
+                 % (pr, self.swap_mb, "开" if preset.get("zram") else "关",
+                    "开" if preset.get("anim") else "关"))
+
     def install_grub(self, dev):
         """把 GRUB 真正写进去，并且逐层验证到底有没有落地。"""
         base = dev
@@ -993,7 +1195,13 @@ class Installer(threading.Thread):
                          "请进 BIOS 手动 Add Boot Option 选 \\EFI\\MintUI\\grubx64.efi")
         else:
             self.log("grub-install --target=i386-pc %s" % dev)
-            p = sh("chroot %s grub-install --target=i386-pc --boot-directory=/boot --recheck %s"
+            # 目标系统里可能缺 grub2-common（grub-install 就在这个包里），先用离线仓库补装
+            if not os.path.exists(TARGET + "/usr/sbin/grub-install"):
+                self.log("目标里没有 grub-install，从离线仓库补装 grub-pc / grub2-common")
+                sh("chroot %s env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "
+                   "apt-get install -y --no-download grub-pc grub2-common grub-common", check=False)
+            p = sh("chroot %s env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "
+                   "/usr/sbin/grub-install --target=i386-pc --boot-directory=/boot --recheck %s"
                    % (TARGET, dev), check=False)
             if p.returncode != 0:
                 raise RuntimeError("grub-install 失败：\n%s\n%s" % (p.stdout[-300:], p.stderr[-300:]))
@@ -1003,7 +1211,12 @@ class Installer(threading.Thread):
         # GRUB 只会退回白框默认菜单（真机上中文还会按字宽被裁掉）。
         dst_boot = TARGET + "/boot/MINTUI"
         os.makedirs(dst_boot, exist_ok=True)
-        for fn in ("theme.txt", "font.pf2", "bg.png"):
+        # 05_debian_theme 会强行给 GRUB 盖一张 debian 背景图，主题就被顶掉
+        deb_theme = TARGET + "/etc/grub.d/05_debian_theme"
+        if os.path.exists(deb_theme):
+            os.rename(deb_theme, deb_theme + ".mintui-off")
+            self.log("已停用 05_debian_theme（避免盖掉 MintUI 主题）")
+        for fn in ("theme.txt", "font.pf2", "bg.png", "background.png"):
             copied = False
             for src in ("/usr/share/mintui/boot/" + fn, "/boot/MINTUI/" + fn):
                 if os.path.exists(src):
@@ -1032,12 +1245,16 @@ class Installer(threading.Thread):
             'GRUB_PRELOAD_MODULES="all_video vbe video video_bochs video_cirrus '
             'gfxterm gfxterm_background png"\n'
             'GRUB_DISABLE_RECOVERY=true\n'
+            'GRUB_DISABLE_OS_PROBER=false\n'
             'GRUB_DISABLE_SUBMENU=y\n')
         with open(TARGET + "/etc/default/grub", "w") as f:
             f.write(grub_default)
         self.log("GRUB 配置已写入：gfxterm + MintUI 主题 + 20 秒菜单")
 
-        p = sh("chroot %s grub-mkconfig -o /boot/grub/grub.cfg" % TARGET, check=False)
+        sh("chroot %s sh -c 'command -v os-prober >/dev/null || apt-get install -y -qq os-prober'"
+           % TARGET, check=False)
+        p = sh("chroot %s env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "
+               "/usr/sbin/grub-mkconfig -o /boot/grub/grub.cfg" % TARGET, check=False)
         if p.returncode != 0:
             raise RuntimeError("grub-mkconfig 失败：" + (p.stderr or p.stdout)[-400:])
         if not os.path.exists(TARGET + "/boot/grub/grub.cfg"):
@@ -1132,6 +1349,13 @@ CSS = """
 @define-color accent_fg_color #FFFFFF;
 
 window { background-image: linear-gradient(165deg, #FAFCFB 0%, #F1F7F3 62%, #EDF4EF 100%); }
+/* 1.1：小屏紧凑排版，避免卡片/标题把内容挤出可视区 */
+.compact .card { padding: 12px; border-radius: 13px; }
+.compact h1 { font-size: 20px; }
+.compact .brand { font-size: 24px; }
+.compact .step-name { padding: 8px 12px; margin: 1px 8px; font-size: 12px; }
+.compact button.main { padding: 10px 22px; }
+.compact .mono { font-size: 10px; }
 window, label, radio, checkbutton, combobox, entry, button {
   color: @text;
   font-family: "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "DejaVu Sans";
@@ -1227,22 +1451,27 @@ class UI:
     def __init__(self):
         self.cfg = {"timezone": "Asia/Shanghai", "keyboard": "us", "username": "",
                     "desktop": "gnome", "session": "x11", "realname": "",
+                    "profile": "auto", "extras": [], "lowmem": False,
                     "disk": None, "mode": "disk", "part": None, "format": False}
         self.idx = 0
         self.worker = None
         self.disks = []
         self.win = Gtk.Window(title=APP)
-        # 安装器铺满整屏：无 WM 的裸 X 里 fullscreen() 不一定生效，
-        # 所以直接把窗口尺寸设为屏幕尺寸并移到 0,0，同时去掉标题栏
-        self.win.set_decorated(False)
+        # 1.1：小屏（1366×768、上网本、平板）别把窗口撑出屏幕
         try:
-            _g = Gdk.Display.get_default().get_primary_monitor().get_geometry()
-            self.win.set_default_size(_g.width, _g.height)
-            self.win.move(_g.x, _g.y)
-            self.win.fullscreen()
+            sc = self.win.get_screen()
+            sw, sh = sc.get_width(), sc.get_height()
         except Exception:
-            self.win.set_default_size(1024, 768)
-            self.win.set_position(Gtk.WindowPosition.CENTER)
+            sw, sh = 1024, 768
+        self.compact = sw < 1100 or sh < 700
+        if self.compact:
+            self.win.set_default_size(max(760, sw - 40), max(560, sh - 40))
+        else:
+            self.win.set_default_size(960, 640)
+        self.win.set_position(Gtk.WindowPosition.CENTER)
+        # 1.1 修订：安装器默认铺满整屏（“试用”退出后回到桌面）
+        if os.environ.get("MINTUI_WINDOWED") != "1":
+            self.win.fullscreen()
         for icon in ("/usr/lib/mintui/icons/hicolor/256x256/apps/mintui-installer.png",
                      "/usr/lib/mintui/icons/hicolor/128x128/apps/mintui-installer.png",
                      "/usr/lib/mintui/icons/hicolor/256x256/apps/mintui.png"):
@@ -1256,11 +1485,6 @@ class UI:
         # 无合成器 X11 下拖动窗口会残留旧像素：每次 configure 后强制全窗口重绘
         self.win.set_app_paintable(False)
         self.win.connect("configure-event", self._on_configure)
-
-        # 键盘导航：回车=下一步，Esc=上一步。无鼠标/触屏失灵时也能装完，
-        # 同时让自动化装机不必依赖坐标点击。
-        self.win.connect("key-press-event", self._on_hotkey)
-        self.win.connect("realize", self._on_realize)
 
 
         style = Gtk.CssProvider()
@@ -1333,10 +1557,21 @@ class UI:
         except Exception:
             pass
         self.stack.set_interpolate_size(True)
-        right.pack_start(self.stack, True, True, 0)
+        # 内容页最小高度可能超过屏幕（1024×768 老机器上底部按钮会被切掉点不到），
+        # 用 ScrolledWindow 包一层并关掉 natural 高度传递，让窗口能压到屏幕尺寸。
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        try:
+            sc.set_propagate_natural_height(False)
+            sc.set_propagate_natural_width(False)
+        except Exception:
+            pass
+        sc.add(self.stack)
+        right.pack_start(sc, True, True, 0)
 
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         bar.set_border_width(18)
+        self.btnbox = bar
         self.hint = Gtk.Label(label="", xalign=0)
         self.hint.get_style_context().add_class("hint")
         bar.pack_start(self.hint, True, True, 0)
@@ -1344,8 +1579,8 @@ class UI:
         self.btn_back.get_style_context().add_class("ghost")
         self.btn_next = Gtk.Button(label="下一步")
         self.btn_next.get_style_context().add_class("main")
-        self.btn_back.connect("clicked", self.on_back)
-        self.btn_next.connect("clicked", self.on_next)
+        self.btn_back.connect("pressed", self.on_back)
+        self.btn_next.connect("pressed", self.on_next)
         bar.pack_start(self.btn_back, False, False, 0)
         bar.pack_start(self.btn_next, False, False, 0)
         right.pack_start(bar, False, False, 0)
@@ -1353,13 +1588,53 @@ class UI:
 
         self.build_pages()
         self.refresh()
+        if getattr(self, "compact", False):
+            self.win.get_style_context().add_class("compact")
         self.win.show_all()
+        # 有窗口管理器时（GNOME/实验室桌面）map 之前的 fullscreen() 会被忽略，
+        # 等窗口真映射后再补一次全屏并抢焦点，确保一打开就是整屏。
+        try:
+            GLib.timeout_add(500, self._enforce_fullscreen)
+        except Exception:
+            pass
         # 面板是物理竖装的机器：等 X 真的起来后把画面转正
-        # 不自动旋转：面板原生模式是竖的、但机器横着用时，xrandr 旋转会把画面裁掉。
-        # 需要转的时候由用户显式执行：MINTUI_ROTATE=right mintui-rotate
-        GLib.timeout_add(1500, self.net_autocheck)
+        try:
+            GLib.timeout_add(800, self._auto_rotate)
+        except Exception:
+            pass
 
     # ---- 页面构建
+    def _enforce_fullscreen(self):
+        try:
+            if os.environ.get("MINTUI_WINDOWED") == "1":
+                return False
+            self.win.fullscreen()
+            self.win.present()
+            gdkw = self.win.get_window()
+            if gdkw is not None:
+                gdkw.focus(0)
+            # 没有窗口管理器时 fullscreen 请求会被 X 忽略，兜底自己铺满整屏
+            GLib.timeout_add(350, self._hard_fill_screen)
+        except Exception:
+            pass
+        return False
+
+    def _hard_fill_screen(self):
+        try:
+            if os.environ.get("MINTUI_WINDOWED") == "1":
+                return False
+            sc = Gdk.Screen.get_default()
+            sw, sh = sc.get_width(), sc.get_height()
+            ww, wh = self.win.get_size()
+            # 小于或大于屏幕都要贴回去：窗口比屏幕高时底部按钮会被切掉，用户点不到「下一步」
+            if ww != sw or wh != sh:
+                self.win.set_decorated(False)
+                self.win.resize(sw, sh)
+                self.win.move(0, 0)
+        except Exception:
+            pass
+        return False
+
     @staticmethod
     def _ease_out(t):
         """ease-out cubic：起步快、收尾慢，拖动感更顺。"""
@@ -1387,189 +1662,6 @@ class UI:
 
         self._prog_src = GLib.timeout_add(16, tick)
 
-
-    # ---- 网络（WiFi 优先）
-    def _nm(self, args, timeout=30):
-        try:
-            r = subprocess.run(["nmcli"] + args, capture_output=True, text=True,
-                               timeout=timeout,
-                               env=dict(os.environ, LANG="C", LC_ALL="C"))
-            return r.returncode, (r.stdout or "") + (r.stderr or "")
-        except Exception as e:
-            return 1, "nmcli 调用失败：%s" % e
-
-    def net_probe(self):
-        # 真机常见：网卡驱动已加载，但 rfkill 软阻塞 / NetworkManager 未起，
-        # nmcli 就列不出 wifi 设备，界面假死成“没有无线网卡”。先自愈一遍。
-        import subprocess as _sp, time as _t
-        for _c in (["rfkill","unblock","wifi"], ["nmcli","radio","wifi","on"],
-                   ["systemctl","start","NetworkManager"]):
-            try:
-                _sp.run(_c, capture_output=True, timeout=10)
-            except Exception:
-                pass
-        _t.sleep(1.0)
-        wifi, wired = [], False
-        rc, out = self._nm(["-t", "-f", "DEVICE,TYPE,CONNECTED", "device", "status"], 20)
-        for line in out.splitlines():
-            p = re.split(r"(?<!\\):", line)
-            if len(p) < 3:
-                continue
-            dev, typ, conn = p[0], p[1], p[2]
-            if typ == "wifi":
-                wifi.append(dev)
-            elif typ == "ethernet" and conn == "connected":
-                wired = True
-        return wifi, wired
-
-    def net_scan(self, *a):
-        if not shutil.which("nmcli"):
-            self.net_status.set_text("本机没有 nmcli，无法扫描 WiFi")
-            return
-        self.net_status.set_text("正在扫描附近的 WiFi …")
-        for r in list(self.net_list.get_children()):
-            self.net_list.remove(r)
-
-        def work():
-            self._nm(["device", "wifi", "rescan"], 25)
-            time.sleep(2)
-            rc, out = self._nm(["-t", "-f", "SSID,SECURITY,SIGNAL", "device", "wifi", "list"], 30)
-            rows, seen = [], set()
-            for line in out.splitlines():
-                p = re.split(r"(?<!\\):", line)
-                if len(p) < 3:
-                    continue
-                ssid = p[0].replace("\\:", ":").replace("\\\\", "\\").strip()
-                sec = p[1].replace("\\:", ":").strip()
-                try:
-                    sig = int(re.sub(r"[^0-9]", "", p[2]) or 0)
-                except Exception:
-                    sig = 0
-                if not ssid or ssid in seen:
-                    continue
-                seen.add(ssid)
-                rows.append((ssid, sec, sig))
-            rows.sort(key=lambda x: -x[2])
-            GLib.idle_add(self.net_fill, rows)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def net_fill(self, rows):
-        if not rows:
-            self.net_status.set_text("没有扫到 WiFi。确认无线开关已打开，或点“重新扫描”。")
-            return False
-        for ssid, sec, sig in rows:
-            st = "开放" if (not sec or sec == "--") else sec
-            lb = Gtk.Label(label="%s    %s    %d%%" % (ssid, st, sig), xalign=0)
-            lb.set_ellipsize(Pango.EllipsizeMode.END)
-            for m in ("start", "end", "top", "bottom"):
-                setattr(lb, "set_margin_" + m, 5)
-            r = Gtk.ListBoxRow()
-            r.add(lb)
-            r.ssid = ssid
-            r.sec = sec
-            self.net_list.add(r)
-        self.net_list.show_all()
-        self.net_status.set_text("扫到 %d 个 WiFi，点一个填进下面的名称" % len(rows))
-        return False
-
-    def net_pick(self, box, row):
-        if getattr(row, "ssid", None):
-            self.net_ssid.set_text(row.ssid)
-            enc = row.sec if (row.sec and row.sec != "--") else "开放（不需要密码）"
-            self.net_sec.set_text("安全性：%s" % enc)
-            self.net_pwd.set_sensitive(bool(row.sec and row.sec != "--"))
-            self.net_pwd.grab_focus()
-
-    def net_connect(self, *a):
-        ssid = self.net_ssid.get_text().strip()
-        pwd = self.net_pwd.get_text()
-        if not ssid:
-            self.net_status.set_text("先在上面选一个 WiFi，或手动填名称")
-            return
-        self.net_status.set_text("正在连接 %s …" % ssid)
-
-        def work():
-            args = ["device", "wifi", "connect", ssid]
-            if pwd:
-                args += ["password", pwd]
-            rc, out = self._nm(args, 60)
-            if rc == 0:
-                GLib.idle_add(self.net_status.set_text, "已连接：%s" % ssid)
-            else:
-                msg = out.strip().splitlines()[-1] if out.strip() else "连接失败"
-                GLib.idle_add(self.net_status.set_text, "连接失败：%s" % msg[:220])
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def build_network(self, st):
-        b = self.page("网络连接",
-                      "检测到无线网卡但没插网线时，可以先连 WiFi。连上之后后面的驱动下载也能用。")
-        self.net_devs = []
-        self.net_list = Gtk.ListBox()
-        self.net_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.net_list.connect("row-activated", self.net_pick)
-        sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sw.set_min_content_height(150)
-        sw.add(self.net_list)
-        b.pack_start(sw, True, True, 0)
-
-        r1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.net_ssid = Gtk.Entry()
-        self.net_ssid.set_placeholder_text("WiFi 名称（SSID）")
-        self.net_ssid.set_hexpand(True)
-        self.net_sec = Gtk.Entry()
-        self.net_sec.set_placeholder_text("安全性")
-        self.net_sec.set_editable(False)
-        self.net_sec.set_width_chars(24)
-        r1.pack_start(self.net_ssid, True, True, 0)
-        r1.pack_start(self.net_sec, False, False, 0)
-        b.pack_start(r1, False, False, 0)
-
-        r2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.net_pwd = Gtk.Entry()
-        self.net_pwd.set_visibility(False)
-        self.net_pwd.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-        self.net_pwd.set_placeholder_text("密码（开放网络留空）")
-        self.net_pwd.set_hexpand(True)
-        bc = Gtk.Button(label="连接")
-        bc.get_style_context().add_class("main")
-        bc.connect("clicked", self.net_connect)
-        br = Gtk.Button(label="重新扫描")
-        br.get_style_context().add_class("ghost")
-        br.connect("clicked", self.net_scan)
-        r2.pack_start(self.net_pwd, True, True, 0)
-        r2.pack_start(bc, False, False, 0)
-        r2.pack_start(br, False, False, 0)
-        b.pack_start(r2, False, False, 0)
-
-        self.net_status = Gtk.Label(label="尚未扫描", xalign=0)
-        self.net_status.get_style_context().add_class("hint")
-        self.net_status.set_line_wrap(True)
-        b.pack_start(self.net_status, False, False, 0)
-        st.add_named(b, "network")
-
-    def net_autocheck(self):
-        try:
-            if not shutil.which("nmcli"):
-                return False
-            wifi, wired = self.net_probe()
-            self.net_devs = wifi
-            if wifi and not wired:
-                names = [k for k, _ in STEPS]
-                self.idx = names.index("network")
-                self._nav_dir = 1
-                self.refresh()
-                self.net_scan()
-            elif wifi and wired:
-                self.net_status.set_text("已有有线网络，也可以再连 WiFi")
-            else:
-                self.net_status.set_text("没有检测到无线网卡（有线或不联网安装）")
-        except Exception:
-            pass
-        return False
-
     def page(self, title, desc):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         box.set_border_width(34)
@@ -1584,33 +1676,76 @@ class UI:
 
     def build_pages(self):
         # 欢迎
-        b = self.page("欢迎使用 MintUI",
-                      "轻量、干净的桌面系统。当前是面向开发者与内测用户的内测 DEV build（代号 Start），开始前请确认已备份重要数据。")
+        b = self.page("欢迎使用 MintUI", "轻量、干净的桌面系统。开始前请确认已备份重要数据。")
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         card.get_style_context().add_class("card")
-        for t in ("自动分区，单分区 + 2 GiB 交换文件",
+        for t in ("先选设备档位（老机器 / 主流 / 高配），分区、交换、桌面一次性配好",
                   "安装完成后直接进入系统，无需手动修引导",
-                  "首次开机有引导向导，带你熟悉系统",
-                  "内测交流群 823159083：安装 / 启动 / 驱动问题都在这里反馈"):
+                  "首次开机有引导向导，带你熟悉系统"):
             l = Gtk.Label(label="·  " + t, xalign=0)
             l.get_style_context().add_class("sub")
             card.pack_start(l, False, False, 0)
         b.pack_start(card, False, False, 0)
+
+        hwcard = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        hwcard.get_style_context().add_class("card")
+        hl = Gtk.Label(label="这台机器", xalign=0)
+        hl.get_style_context().add_class("h")
+        hwcard.pack_start(hl, False, False, 0)
+        for row in hw_summary():
+            r = Gtk.Label(label=row, xalign=0)
+            r.get_style_context().add_class("sub")
+            hwcard.pack_start(r, False, False, 0)
+        b.pack_start(hwcard, False, False, 0)
+
+        try_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.btn_try = Gtk.Button(label="先试用，不安装")
+        self.btn_try.set_tooltip_text("留在 live 桌面里随便玩，不会动你的硬盘")
+        self.btn_try.connect("clicked", self.on_try_mode)
+        try_row.pack_start(self.btn_try, False, False, 0)
+        b.pack_start(try_row, False, False, 0)
         self.stack.add_named(b, "welcome")
-        self.build_network(self.stack)
+
+        # 设备档位
+        b = self.page("这台是什么机器",
+                      "档位决定默认桌面、交换文件大小、zram、动画和一堆后台开销。选错了也能改，但一开始就选对最省事。")
+        self.profile_group = None
+        self.profile_rbs = {}
+        self.profile_rows = {}
+        pg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for pid, pname, pdesc, _preset in PROFILES:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            row.get_style_context().add_class("card")
+            rb = Gtk.RadioButton.new_with_label_from_widget(self.profile_group, pname)
+            if self.profile_group is None:
+                self.profile_group = rb
+                rb.set_active(True)
+            rb.connect("toggled", self.on_profile_toggled, pid)
+            row.pack_start(rb, False, False, 0)
+            l = Gtk.Label(label=pdesc, xalign=0)
+            l.get_style_context().add_class("hint")
+            l.set_line_wrap(True)
+            row.pack_start(l, False, False, 0)
+            pg.pack_start(row, False, False, 0)
+            self.profile_rbs[pid] = rb
+            self.profile_rows[pid] = row
+        b.pack_start(pg, False, False, 0)
+        self.profile_note = Gtk.Label(xalign=0)
+        self.profile_note.set_line_wrap(True)
+        self.profile_note.get_style_context().add_class("hint")
+        b.pack_start(self.profile_note, False, False, 0)
+        self.stack.add_named(b, "profile")
+        GLib.timeout_add(150, lambda: (self.autodetect_profile(), False)[1])
 
         # 桌面环境
         b = self.page("选择桌面环境",
-                      "镜像内自带五套完整桌面，安装时只装你选的那一套，其余不会塞进系统。")
+                      "GNOME 是正式支持的桌面；Mint Shelf 目前只是实验品，功能很少，别当日常桌面用。其余桌面已经砍掉。")
         self.desktop_group = None
         self.desktop_rbs = {}
         self.desktop_rows = {}
         DESK_ROW = [
-            ("gnome", "GNOME", "默认推荐：薄荷绿定制，支持 X11 与 Wayland"),
-            ("mintdesk", "Mint Shelf（自研）", "Live 默认桌面 · 自研 · 实验阶段：纯 cairo 自绘、五个工作区、零 GL 依赖，仅 X11"),
-            ("xfce", "XFCE", "最轻的第三方桌面，老机器备选，仅 X11"),
-            ("kde", "KDE Plasma", "功能最全，支持 X11 与 Wayland"),
-            ("cinnamon", "Cinnamon", "传统布局，任务栏+开始菜单，仅 X11"),
+            ("gnome", "GNOME", "成熟稳：薄荷绿定制，X11 / Wayland 都能跑，插件生态最全"),
+            ("mintdesk", "Mint Shelf（实验性）", "自研 GTK3 壳：顶栏/Dock/开始菜单/电源菜单。Wayland 走 sway 合成器，X11 也能跑；功能还没做完，不建议日常用"),
         ]
         dg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for did, dname, ddesc in DESK_ROW:
@@ -1637,7 +1772,7 @@ class UI:
 
         # 显示模式
         b = self.page("选择显示模式",
-                      "Wayland 更顺滑、支持高刷与手势；X11 兼容性最好。只有 GNOME 和 KDE 提供 Wayland 会话。")
+                      "Wayland 更顺滑、支持高刷与手势；X11 兼容性最好。目前只有 GNOME 提供 Wayland 会话。")
         sg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.session_group = None
         self.session_rbs = {}
@@ -1666,6 +1801,30 @@ class UI:
         self.session_note.get_style_context().add_class("hint")
         b.pack_start(self.session_note, False, False, 0)
         self.stack.add_named(b, "session")
+
+        # 功能组件（自定义要装什么）
+        b = self.page("顺手装上什么",
+                      "都从镜像内的离线仓库装，不需要联网。不勾就只装最小系统，装完也能用 mint / apt 自己补。")
+        self.extra_checks = {}
+        eg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        for eid, etitle, edesc, _pkgs in EXTRAS:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            row.get_style_context().add_class("card")
+            cb = Gtk.CheckButton(label=etitle)
+            cb.connect("toggled", self.on_extra_toggled, eid)
+            row.pack_start(cb, False, False, 0)
+            l = Gtk.Label(label=edesc, xalign=0)
+            l.get_style_context().add_class("hint")
+            l.set_line_wrap(True)
+            row.pack_start(l, False, False, 0)
+            eg.pack_start(row, False, False, 0)
+            self.extra_checks[eid] = cb
+        b.pack_start(eg, False, False, 0)
+        self.extra_note = Gtk.Label(xalign=0)
+        self.extra_note.set_line_wrap(True)
+        self.extra_note.get_style_context().add_class("hint")
+        b.pack_start(self.extra_note, False, False, 0)
+        self.stack.add_named(b, "extras")
 
         # 驱动（联网才出现）
         b = self.page("安装驱动",
@@ -1823,101 +1982,8 @@ class UI:
         b.pack_start(sw, True, True, 0)
         self.stack.add_named(b, "install")
 
-    def _trial_mode(self):
-        """Ctrl+Q：退出安装器露出桌面。live 会话由安装器独占，直接关窗会黑屏，
-        所以留一层薄荷壁纸 + 提示条，重启即可重新安装。"""
-        try:
-            self.win.hide()
-        except Exception:
-            pass
-        try:
-            geo = Gdk.Display.get_default().get_primary_monitor().get_geometry()
-        except Exception:
-            geo = None
-        w2 = Gtk.Window()
-        w2.set_decorated(False)
-        w2.set_skip_taskbar_hint(True)
-        if geo is not None:
-            w2.set_default_size(geo.width, geo.height)
-            w2.move(geo.x, geo.y)
-        overlay = Gtk.Overlay()
-        wp = "/usr/share/backgrounds/mintui-wallpaper.png"
-        if os.path.exists(wp):
-            overlay.add(Gtk.Image.new_from_file(wp))
-        else:
-            w2.modify_bg(Gtk.StateType.NORMAL, Gdk.Color(0x12, 0x2a, 0x24))
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
-        bar.set_margin_top(30)
-        bar.set_margin_bottom(30)
-        bar.set_margin_start(40)
-        bar.set_margin_end(40)
-        bar.set_valign(Gtk.Align.END)
-        try:
-            bar.override_background_color(Gtk.StateType.NORMAL, Gdk.RGBA(0.05, 0.15, 0.12, 0.9))
-        except Exception:
-            pass
-        lab = Gtk.Label()
-        lab.set_markup("<b>安装器已退出 · 试用模式</b>　　重启后可重新安装　·　内测交流群 823159083")
-        lab.set_halign(Gtk.Align.START)
-        try:
-            lab.override_color(Gtk.StateType.NORMAL, Gdk.RGBA(0.94, 0.98, 0.96, 1.0))
-        except Exception:
-            pass
-        bar.pack_start(lab, True, True, 0)
-        overlay.add_overlay(bar)
-        w2.add(overlay)
-        w2.show_all()
-        try:
-            w2.fullscreen()
-        except Exception:
-            pass
-        print("[installer] 已进入试用模式（Ctrl+Q 退出安装器）", flush=True)
-
-    def _on_hotkey(self, w, ev):
-        k = ev.keyval
-        if (ev.state & Gdk.ModifierType.CONTROL_MASK) and k in (Gdk.KEY_q, Gdk.KEY_Q):
-            GLib.idle_add(self._trial_mode)
-            return True
-        if k in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            if getattr(self, "btn_next", None) and self.btn_next.get_sensitive():
-                GLib.idle_add(self.on_next)
-                return True
-            return True
-        if k == Gdk.KEY_Escape:
-            if getattr(self, "btn_back", None) and self.btn_back.get_sensitive():
-                GLib.idle_add(self.on_back)
-                return True
-            return True
-        return False
-
     def _on_configure(self, widget, event):
         widget.queue_draw()
-        return False
-
-    def _on_realize(self, widget):
-        """窗口一 realize 就把光标钉成正常箭头。
-
-        裸 X（没有桌面会话、没有 cursor theme）时，根窗口默认光标是 X 形十字叉，
-        GTK 窗口若不自带光标会继承它，于是安装器全程一个十字。这里显式设置
-        left_ptr，再兜一层 X11 的 xsetroot，保证从第一步就是正常指针。
-        """
-        try:
-            win = widget.get_window()
-            if win is not None:
-                win.set_cursor(Gdk.Cursor.new_from_name(widget.get_display(), "left_ptr"))
-        except Exception:
-            try:
-                win = widget.get_window()
-                if win is not None:
-                    win.set_cursor(Gdk.Cursor.new(Gdk.CursorType.LEFT_PTR))
-            except Exception:
-                pass
-        try:
-            import subprocess
-            subprocess.run(["xsetroot", "-cursor_name", "left_ptr"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-        except Exception:
-            pass
         return False
 
     # ---- 状态
@@ -1982,6 +2048,7 @@ class UI:
         self.disks = list_disks()
         self.radios = []
         group = None
+        pairs = []
         for d in self.disks:
             usable = d["size"] >= MIN_DISK_GB * 1024 ** 3 and not d["live"]
             card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -2003,15 +2070,17 @@ class UI:
             vb.pack_start(t2, False, False, 0)
             card.pack_start(vb, True, True, 0)
             self.disk_box.pack_start(card, False, False, 0)
+            pairs.append((rb, d["dev"], usable))
             if usable and self.cfg["disk"] is None:
-                # Gtk.RadioButton 加入已有分组时第一项本身就是 active，
-                # 再调 set_active(True) 不会发出 toggled 信号 -> cfg["disk"]
-                # 永远是 None -> 「下一步」一直是灰的，单盘机器直接卡死。
-                # 所以这里必须显式赋值，不能指望信号。
-                self.cfg["disk"] = d["dev"]
                 rb.set_active(True)
         self.disk_box.show_all()
-        self.btn_next.set_sensitive(self.disk_ready())
+        # 组内第一个单选创建时就是 active，set_active 不会再发 toggled 信号，
+        # 这里手动补一次，否则 cfg["disk"] 永远是空、下一步按钮一直是灰的。
+        if self.cfg["disk"] is None and pairs:
+            for rb, dev, usable in pairs:
+                if usable:
+                    self.on_disk_toggled(rb, dev)
+                    break
 
     def on_disk_toggled(self, rb, dev):
         if rb.get_active():
@@ -2174,21 +2243,55 @@ class UI:
             "<b>时区</b>　%s\n"
             "<b>键盘布局</b>　%s\n"
             "<b>引导</b>　%s\n"
+            "<b>设备档位</b>　%s（swap %d MiB）\n"
             "<b>桌面环境</b>　%s\n"
             "<b>显示模式</b>　%s\n"
+            "<b>功能组件</b>　%s\n"
             "<b>驱动固件</b>　%s\n"
             "<b>驱动更新</b>　%s"
             % (pos_name, pos_val, scheme, self.cfg.get("username") or "-",
                self.cfg.get("hostname") or "mintui", self.cfg["timezone"],
                self.cfg.get("keyboard", "us"), boot,
-               {"gnome": "GNOME", "kde": "KDE Plasma", "xfce": "XFCE",
-                "cinnamon": "Cinnamon",
-                "mintdesk": "Mint Shelf"}.get(self.cfg.get("desktop"), "-"),
+               PROFILE_NAME.get(self.cfg.get("profile"), "自动"),
+               PROFILE_MAP.get(self.cfg.get("profile"), {}).get("swap", 2048),
+               {"gnome": "GNOME", "mintdesk": "Mint Shelf"}.get(self.cfg.get("desktop"), "-"),
                {"wayland": "Wayland", "x11": "X11"}.get(self.cfg.get("session"), "-"),
+               ("、".join(EXTRA_MAP[k][0] for k in (self.cfg.get("extras") or []) if k in EXTRA_MAP) or "不装"),
                ("%d 个包" % len(self.cfg.get("drivers") or [])) if self.cfg.get("drivers") else "不安装",
                drv))
 
     # ---- 导航
+    def _leave_trial(self):
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+        return False
+
+    def on_try_mode(self, *a):
+        """关闭安装器并请求启动试用桌面（不弹确认框，一次点击就走）。
+
+        安装器独占屏幕时桌面并没有在跑，所以这里只放一个标记文件，
+        由 mintui-live-session 等本进程退出后拉起 GNOME。
+        """
+        self.live_hint_shown = True
+        try:
+            with open("/tmp/mintui-install.log", "a") as f:
+                f.write("trial mode: installer exits, mintui-live-session starts GNOME\n")
+        except Exception:
+            pass
+        try:
+            with open("/tmp/mintui-trial", "w") as f:
+                f.write("trial\n")
+        except Exception:
+            pass
+        # 先退全屏再销毁，让窗口管理器把整屏让给桌面，避免留下黑屏残影
+        try:
+            self.win.unfullscreen()
+        except Exception:
+            pass
+        GLib.timeout_add(150, self._leave_trial)
+
     def build_driver_page(self):
         for c in self.drv_box.get_children():
             self.drv_box.remove(c)
@@ -2206,7 +2309,6 @@ class UI:
         self.cfg["drivers"] = [p for p, _, c in self.drv_checks if c.get_active()]
 
     def _auto_rotate(self):
-        return False
         try:
             helper = "/usr/local/bin/mintui-rotate"
             if os.path.exists(helper):
@@ -2216,15 +2318,68 @@ class UI:
             pass
         return False
 
+    def on_profile_toggled(self, rb, pid):
+        if not rb.get_active():
+            return
+        self.cfg["profile"] = pid
+        preset = PROFILE_MAP.get(pid, {})
+        # 档位只给建议，用户手动改过桌面就不覆盖
+        if not self.cfg.get("desktop_touched"):
+            de = preset.get("desktop")
+            if de and de in getattr(self, "desktop_rbs", {}):
+                self.desktop_rbs[de].set_active(True)
+                self.cfg["desktop"] = de
+        if preset.get("session") and not self.cfg.get("session_touched"):
+            sid = preset["session"]
+            rbs = getattr(self, "session_rbs", {}) or {}
+            if sid in rbs and rbs[sid].get_sensitive():
+                rbs[sid].set_active(True)
+                self.cfg["session"] = sid
+        for k, row in getattr(self, "profile_rows", {}).items():
+            ctx = row.get_style_context()
+            ctx.add_class("sel") if k == pid else ctx.remove_class("sel")
+        swap = preset.get("swap", 2048)
+        self.profile_note.set_text(
+            "这一档：swap %d MiB、zram %s、动画 %s。"
+            % (swap, "开" if preset.get("zram") else "关", "开" if preset.get("anim") else "关"))
+        self.sync_session_ui()
+
+    def autodetect_profile(self):
+        try:
+            mem = 0
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        mem = int(line.split()[1]) // 1024
+                        break
+            if mem and mem < 5200:
+                guess = "low"
+            elif mem and mem >= 15000:
+                guess = "high"
+            else:
+                guess = "mid"
+            if self.cfg.get("profile") in (None, "auto") and guess in getattr(self, "profile_rbs", {}):
+                self.profile_rbs[guess].set_active(True)
+                self.cfg["profile"] = guess
+        except Exception:
+            pass
+        return False
+
+    def on_extra_toggled(self, cb, eid):
+        picked = [k for k, c in self.extra_checks.items() if c.get_active()]
+        self.cfg["extras"] = picked
+        self.extra_note.set_text("已选 %d 组；装的时候按组来，某组装不上会跳过并写进日志。" % len(picked))
+
     def on_desktop_toggled(self, rb, did):
         if not rb.get_active():
             return
         self.cfg["desktop"] = did
+        self.cfg["desktop_touched"] = True
         if did == "mintdesk":
-            self.cfg["session"] = "x11"
+            self.cfg["session"] = "wayland"
             rbs = getattr(self, "session_rbs", {}) or {}
-            if "x11" in rbs:
-                rbs["x11"].set_active(True)
+            if "wayland" in rbs:
+                rbs["wayland"].set_active(True)
         # 选中卡片描边：清掉旧的，给新的加 .sel
         for k, row in getattr(self, "desktop_rows", {}).items():
             ctx = row.get_style_context()
@@ -2240,7 +2395,7 @@ class UI:
         rows = getattr(self, "session_rows", None) or {}
         if not rbs:
             return
-        has_wl = did in ("gnome", "kde")
+        has_wl = did in ("gnome", "mintdesk")
         wl_row = rows.get("wayland")
         if has_wl:
             if wl_row is not None:
@@ -2249,8 +2404,6 @@ class UI:
             rbs["wayland"].set_tooltip_text(None)
             if not rbs["wayland"].get_active() and not rbs["x11"].get_active():
                 rbs["wayland"].set_active(True)
-                self.cfg["session"] = "wayland"
-            if rbs["wayland"].get_active():
                 self.cfg["session"] = "wayland"
             self.session_note.set_text("")
         else:
@@ -2262,12 +2415,12 @@ class UI:
             self.cfg["session"] = "x11"
             self.session_note.set_text(
                 "%s 只有 X11 会话，Wayland 选项已隐藏，显示模式锁定为 X11。"
-                % {"xfce": "XFCE", "cinnamon": "Cinnamon",
-                   "mintdesk": "Mint Shelf"}.get(did, did))
+                % {"mintdesk": "Mint Shelf"}.get(did, did))
 
     def on_session_toggled(self, rb, sid):
         if rb.get_active():
             self.cfg["session"] = sid
+            self.cfg["session_touched"] = True
 
     def on_back(self, *a):
         if self.idx > 0 and self.worker is None:
@@ -2292,7 +2445,8 @@ class UI:
             password=os.environ.get("MINTUI_AUTO_PASS", "mintui"),
             realname="MintUI User",
             timezone="Asia/Shanghai", keyboard="us",
-            desktop="gnome", session="x11",
+            desktop=os.environ.get("MINTUI_AUTO_DESKTOP", "gnome"),
+            session=os.environ.get("MINTUI_AUTO_SESSION", "x11"),
             driver_auto=False, drivers=[],
         )
         self.cfg["shadow_hash"] = self.make_shadow(self.cfg["password"])
@@ -2382,6 +2536,11 @@ class UI:
 
     def on_log(self, text):
         print(text, flush=True)
+        if not hasattr(self, "_log_lines"):
+            self._log_lines = []
+        self._log_lines.append(text)
+        if len(self._log_lines) > 4000:
+            del self._log_lines[:1000]
         end = self.logbuf.get_end_iter()
         self.logbuf.insert(end, text + "\n")
         # 只保留最近 500 行，避免大文本缓冲在弱显卡上重绘拖影
@@ -2393,13 +2552,36 @@ class UI:
         self.logview.queue_draw()
         return False
 
+    def dump_fail_log(self, err):
+        """失败时把完整日志写到 live 系统和一个能看见的地方。"""
+        import time
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        body = "\n".join(getattr(self, "_log_lines", [])) + "\n\n[异常]\n" + (err or "")
+        body += "\n\n[环境]\n" + out("uname -a") + "\n" + out("lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT")
+        cands = ["/root", "/tmp"]
+        for base in ("/media", "/run/media", "/mnt"):
+            for root, dirs, files in os.walk(base):
+                if root.count(os.sep) - base.count(os.sep) <= 2 and os.access(root, os.W_OK):
+                    cands.append(root)
+                if root.count(os.sep) - base.count(os.sep) > 3:
+                    dirs[:] = []
+        for d in cands:
+            try:
+                path = os.path.join(d, "mintui-install-fail-%s.log" % stamp)
+                with open(path, "w") as f:
+                    f.write(body)
+                return path
+            except Exception:
+                continue
+        raise RuntimeError("没有可写位置")
+
     def on_finished(self, ok, err):
         self.btn_next.set_sensitive(True)
         self.btn_back.set_sensitive(False)
         if ok:
             self.pb.set_fraction(1.0)
             self.ptext.set_text("安装完成")
-            self.psub.set_text("可以重启进入 MintUI 了 · 遇到问题请加内测群 823159083")
+            self.psub.set_text("可以重启进入 MintUI 了")
             self.btn_next.set_label("重启")
             self.btn_next.disconnect_by_func(self.on_next)
             self.btn_next.connect("clicked", lambda *a: sh("reboot", check=False))
@@ -2408,6 +2590,15 @@ class UI:
             self.ptext.set_text("安装失败")
             self.psub.set_text(err.splitlines()[0] if err else "未知错误")
             self.on_log("[失败] " + (err or ""))
+            try:
+                path = self.dump_fail_log(err)
+                self.on_log("[日志] 已写到 %s" % path)
+                b = Gtk.Button(label="日志在哪")
+                b.connect("clicked", lambda *a: self.on_log("把 %s 拷走发给开发者即可" % path))
+                self.btnbox.pack_start(b, False, False, 0)
+                b.show()
+            except Exception as e:  # noqa: BLE001
+                self.on_log("[日志] 落盘失败：%s" % e)
         return False
 
 

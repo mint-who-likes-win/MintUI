@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 声音
+Comment=切换输出、测试音、解除静音
+Exec=mintui-audio
+Icon=applications-system
+Terminal=false
+Categories=AudioVideo;Settings;

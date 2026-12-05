@@ -1,0 +1,85 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-wine —— 让 exe 在菜单里点得开（1.1 新增）
+
+不承诺所有 Windows 程序都能跑。能做的是：把 wine 和 32 位运行库装齐、
+初始化一个干净的 prefix、把一个 exe 注册成桌面项，双击就起。跑不起来的
+程序，日志会告诉你缺什么。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+PREFIX = os.path.expanduser("~/.wine-mintui")
+
+
+def status(log):
+    for cmd in ("wine", "wine64", "winetricks"):
+        log("%-12s %s" % (cmd, U.out("command -v %s" % cmd) or "未安装"))
+    log("wine 版本：%s" % (U.out("wine --version") or "-"))
+    log("prefix：%s（%s）" % (PREFIX, "存在" if os.path.isdir(PREFIX) else "未创建"))
+    rc, so, _ = U.run("grep -c wine /proc/sys/fs/binfmt_misc/status 2>/dev/null")
+    log("已注册的 exe：")
+    rc, so, _ = U.run("grep -l 'Exec=wine\\|Exec=env WINEPREFIX' ~/.local/share/applications/*.desktop 2>/dev/null")
+    log(so or "  无")
+
+
+def install(log):
+    log("开启 i386 架构…")
+    U.run("dpkg --add-architecture i386 && apt-get update -qq", timeout=600, root=True)
+    log(U.run("DEBIAN_FRONTEND=noninteractive apt-get install -y wine wine32:i386 wine64 winetricks",
+              timeout=1800, root=True)[1][-1500:])
+    log("初始化 prefix（第一次会弹几个框，点取消即可）…")
+    rc, so, se = U.run("WINEPREFIX=%s WINEARCH=win64 wineboot -i" % PREFIX, timeout=600)
+    log((so or se)[-800:] or "prefix 完成")
+
+
+def run_exe(exe, log):
+    if not os.path.isfile(exe):
+        log("文件不存在：%s" % exe)
+        return
+    log("首次运行会装依赖，稍等…")
+    rc, so, se = U.run("WINEPREFIX=%s wine '%s' 2>&1" % (PREFIX, exe), timeout=1200)
+    tail = (so or se).strip().splitlines()
+    log("\n".join(tail[-15:]) or "已启动（rc=%d）" % rc)
+
+
+def register(exe, name, log):
+    name = name or os.path.splitext(os.path.basename(exe))[0]
+    os.makedirs(os.path.expanduser("~/.local/share/applications"), exist_ok=True)
+    desk = os.path.expanduser("~/.local/share/applications/wine-%s.desktop" % name)
+    with open(desk, "w") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=%s\n"
+                "Exec=env WINEPREFIX=%s wine \"%s\"\nIcon=wine\nTerminal=false\n"
+                "Categories=Wine;\n" % (name, PREFIX, exe))
+    log("菜单项已建：%s" % desk)
+
+
+def cli():
+    status(print)
+    if "--install" in sys.argv:
+        install(print)
+    if "--run" in sys.argv:
+        run_exe(sys.argv[sys.argv.index("--run") + 1], print)
+    if "--register" in sys.argv:
+        i = sys.argv.index("--register")
+        register(sys.argv[i + 1], sys.argv[i + 2] if len(sys.argv) > i + 2 else None, print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI Wine", height=560)
+    app.button("检查", lambda: app.run_async(lambda: (app.clear(), status(app.log))))
+    app.button("装 wine（含 32 位）", lambda: app.run_async(lambda: install(app.log)))
+    e = app.entry(os.path.expanduser("~/下载/setup.exe"))
+    app.button("跑这个 exe", lambda: app.run_async(lambda: run_exe(e.get_text(), app.log)))
+    app.button("注册进菜单", lambda: app.run_async(lambda: register(e.get_text(), None, app.log)))
+    app.run_async(lambda: status(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

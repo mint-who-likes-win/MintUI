@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 还原点
+Comment=建点、还原、清理
+Exec=mintui-snapshot-gui
+Icon=applications-system
+Terminal=false
+Categories=System;

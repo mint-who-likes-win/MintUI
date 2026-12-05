@@ -1,0 +1,111 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-clone —— 这套系统原样搬到另一块盘（1.1 新增）
+
+装好的系统想复制到第二台同款机器，重装一遍太浪费。这里把当前系统打成
+rootfs 包（排除 /proc /sys /dev /run /tmp /mnt /media 和缓存放旁边清单），
+再到目标分区解出来、重装引导。写入是破坏性的，必须手输目标分区才放行。
+"""
+
+import os
+import sys
+import datetime
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+EXCLUDE = ["proc/*", "sys/*", "dev/*", "run/*", "tmp/*", "mnt/*", "media/*",
+           "var/tmp/*", "var/cache/apt/archives/*", "var/lib/mintui/store/*",
+           "home/*/.cache/*", "lost+found"]
+
+
+def device_size(path):
+    rc, so, _ = U.run("df -B1 --output=size %s | tail -1" % path)
+    return int(so.strip() or 0)
+
+
+def export(dest, include_home, log):
+    root_used = device_size("/") - device_size("/home") + (device_size("/home") if include_home else 0)
+    free = U.run("df -B1 --output=avail %s | tail -1" % os.path.dirname(dest))[1].strip()
+    log("预计体积约 %s，目标剩余 %s" % (U.human(root_used), U.human(int(free or 0))))
+    if int(free or 0) < root_used * 1.05:
+        log("空间不够，换个大点的目录（建议外接硬盘）")
+        return None
+    tar = dest if dest.endswith(".tar.gz") else dest.rstrip("/") + "/mintui-rootfs-%s.tar.gz" % datetime.datetime.now().strftime("%Y%m%d")
+    excl = " ".join("--exclude='%s'" % e for e in EXCLUDE)
+    if not include_home:
+        excl += " --exclude='home/*'"
+    log("打包到 %s …（慢，可去干别的）" % tar)
+    rc, so, se = U.run("tar -C / --one-file-system %s -czf '%s' ." % (excl, tar), timeout=14400, root=True)
+    if rc != 0:
+        log("打包失败：%s" % (se.strip().splitlines() or ["?"])[-1][:200])
+        return None
+    log("完成：%s（%s）" % (tar, U.human(os.path.getsize(tar))))
+    with open(tar + ".info", "w") as f:
+        f.write("date=%s\nhost=%s\ninclude_home=%s\nkernel=%s\n"
+                % (datetime.datetime.now(), U.out("hostname"), include_home, U.out("uname -r")))
+    return tar
+
+
+def restore(tar, part, log):
+    if not part.startswith("/dev/"):
+        log("目标必须写全路径，例如 /dev/sdb1")
+        return
+    log("将对 %s 做 mkfs.ext4 并解包，这会清空它" % part)
+    rc, so, se = U.run("umount %s 2>/dev/null; mkfs.ext4 -F %s" % (part, part), timeout=600, root=True)
+    if rc != 0:
+        log("格式化失败：%s" % (se or so).strip()[:200])
+        return
+    mnt = "/mnt/mintui-clone"
+    U.run("mkdir -p %s && mount %s %s" % (mnt, part, mnt), root=True)
+    rc, so, se = U.run("tar -C %s -xzf '%s' --numeric-owner" % (mnt, tar), timeout=14400, root=True)
+    if rc != 0:
+        log("解包失败：%s" % (se.strip().splitlines() or ["?"])[-1][:200])
+        return
+    log("解包完成，接下来在目标系统里重建 initramfs 和 GRUB")
+    inner = ("mount --bind /dev %s/dev; mount --bind /proc %s/proc; mount --bind /sys %s/sys; "
+             "chroot %s update-initramfs -u -k all; chroot %s update-grub; chroot %s grub-install %s") % (
+        mnt, mnt, mnt, mnt, mnt, mnt, part.rstrip("0123456789"))
+    rc, so, se = U.run(inner, timeout=1800, root=True)
+    log(((so or se).strip()[-1200:]) or "引导重建完成")
+    U.run("umount -R %s" % mnt, root=True)
+    log("可以拔盘换机器试了")
+
+
+def cli():
+    if "--export" in sys.argv:
+        export(sys.argv[sys.argv.index("--export") + 1], "--home" in sys.argv, print)
+    elif "--restore" in sys.argv:
+        i = sys.argv.index("--restore")
+        if sys.argv[i + 1] != "YES":
+            print("确认要清空 %s 的话，把 YES 放在 tar 路径和分区之间" % sys.argv[i + 2])
+            return 1
+        restore(sys.argv[i + 2], sys.argv[i + 3], print)
+    else:
+        print("用法：mintui-clone --export /路径 [--home]   或   --restore YES <tar> <分区>")
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 系统搬家", height=600)
+    app.log("① 打包：把当前系统做成一个 tar.gz（不含家目录时体积小很多）")
+    e = app.entry(os.path.expanduser("~/MintUI-镜像/"))
+    home = app.check("连家目录一起打包", False)
+    app.button("开始打包", lambda: app.run_async(lambda: export(e.get_text(), home.get_active(), app.log)))
+    app.log("\n② 还原：在目标机上选分区，会格式化，必须手输确认")
+    t = app.entry("/path/to/mintui-rootfs.tar.gz")
+    part = app.entry("/dev/sdb1")
+    sure = app.check("我确认会清空这个分区", False)
+
+    def go():
+        if not sure.get_active():
+            app.log("先勾确认")
+            return
+        app.run_async(lambda: restore(t.get_text(), part.get_text(), app.log))
+
+    app.button("写到这个分区", go)
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

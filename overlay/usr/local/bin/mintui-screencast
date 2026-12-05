@@ -1,0 +1,114 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-screencast —— 截图与录屏（1.1 新增）
+
+Wayland 下 grim + slurp + wf-recorder，X11 下用 maim/scrot + ffmpeg x11grab。
+产物统一落 ~/图片/MintUI 截图 和 ~/视频/MintUI 录像，文件名带时间戳。
+录屏按一次开始、再按一次停，后台进程用 pid 文件管。
+"""
+
+import datetime
+import os
+import signal
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+SHOT = os.path.expanduser("~/图片/MintUI 截图")
+REC = os.path.expanduser("~/视频/MintUI 录像")
+PID = "/tmp/mintui-rec.pid"
+
+
+def wayland():
+    return os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland" or U.has("wlr-randr")
+
+
+def screenshot(full, log):
+    os.makedirs(SHOT, exist_ok=True)
+    p = os.path.join(SHOT, "shot-%s.png" % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    cmd = None
+    if wayland() and U.has("grim"):
+        cmd = ("grim '%s'" % p) if full else ("grim -g \"$(slurp)\" '%s'" % p)
+    elif U.has("maim"):
+        cmd = ("maim '%s'" % p) if full else ("maim -s '%s'" % p)
+    elif U.has("scrot"):
+        cmd = ("scrot '%s'" % p) if full else ("scrot -s '%s'" % p)
+    if not cmd:
+        log("没有截图工具：apt install grim slurp（Wayland）或 maim（X11）")
+        return
+    rc, so, se = U.run(cmd)
+    if rc == 0 and os.path.exists(p):
+        log("已截图：%s（%s）" % (p, U.human(os.path.getsize(p))))
+    else:
+        log("截图失败（取消选区？）：%s" % (se.strip()[:120]))
+
+
+def record_start(log):
+    if os.path.exists(PID):
+        log("已经在录了，先停")
+        return
+    os.makedirs(REC, exist_ok=True)
+    p = os.path.join(REC, "rec-%s.mp4" % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    if wayland() and U.has("wf-recorder"):
+        cmd = "wf-recorder -f '%s' --pixel-format yuv420p" % p
+    elif U.has("ffmpeg"):
+        disp = os.environ.get("DISPLAY", ":0")
+        cmd = ("ffmpeg -y -f x11grab -framerate 30 -i %s -c:v libx264 -preset ultrafast -pix_fmt yuv420p '%s'"
+               % (disp, p))
+    else:
+        log("没有录屏工具：apt install wf-recorder 或 ffmpeg")
+        return
+    rc, so, se = U.run("nohup %s >/tmp/mintui-rec.log 2>&1 & echo $!" % cmd)
+    pid = so.strip().splitlines()[-1] if so.strip() else ""
+    if pid.isdigit():
+        open(PID, "w").write("%s %s" % (pid, p))
+        log("开始录制 → %s（再点一次“停止”结束）" % p)
+    else:
+        log("启动失败：%s" % (se.strip()[:150] or so[:150]))
+
+
+def record_stop(log):
+    if not os.path.exists(PID):
+        log("没在录")
+        return
+    pid, p = open(PID).read().split()
+    try:
+        os.kill(int(pid), signal.SIGINT)
+    except Exception as e:  # noqa: BLE001
+        log("停止失败：%s" % e)
+    os.unlink(PID)
+    import time
+    time.sleep(2)
+    if os.path.exists(p):
+        log("已保存：%s（%s）" % (p, U.human(os.path.getsize(p))))
+    else:
+        log("没生成文件，检查 /tmp/mintui-rec.log")
+
+
+def cli():
+    if "--shot" in sys.argv:
+        screenshot(True, print)
+    if "--area" in sys.argv:
+        screenshot(False, print)
+    if "--rec-start" in sys.argv:
+        record_start(print)
+    if "--rec-stop" in sys.argv:
+        record_stop(print)
+    if len(sys.argv) == 1:
+        print("--shot 全屏 / --area 选区 / --rec-start / --rec-stop")
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 截图录屏", height=480)
+    app.button("全屏截图", lambda: app.run_async(lambda: screenshot(True, app.log)))
+    app.button("选区截图", lambda: app.run_async(lambda: screenshot(False, app.log)))
+    app.button("开始录屏", lambda: app.run_async(lambda: record_start(app.log)))
+    app.button("停止录屏", lambda: app.run_async(lambda: record_stop(app.log)))
+    app.log("截图存 %s\n录像存 %s" % (SHOT, REC))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

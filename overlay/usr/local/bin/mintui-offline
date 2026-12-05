@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-offline —— 有网的机器下包，没网的机器装（1.1 新增）
+
+老机器网卡没驱动、或者干脆不联网，装软件就成了死循环。这个工具分两步：
+在有网的机器上把指定包和它全部依赖下到一个目录，连同安装脚本一起打包；
+拷到目标机器，一条命令全部 dpkg 装上，缺的再报告出来。
+"""
+
+import os
+import sys
+import tarfile
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+OUT = "/var/tmp/mintui-offline"
+
+
+def fetch(pkgs, out=OUT, log=print):
+    os.makedirs(out, exist_ok=True)
+    log("解析依赖并下载：%s" % " ".join(pkgs))
+    rc, so, se = U.run("apt-get update -qq", timeout=300, root=True)
+    rc, so, se = U.run(
+        "apt-get install -y --reinstall --download-only -o Dir::Cache::archives='%s' %s"
+        % (out, " ".join(pkgs)), timeout=900, root=True)
+    if rc != 0:
+        log("下载失败：%s" % (se.strip().splitlines() or ["?"])[-1][:150])
+        return None
+    debs = [f for f in os.listdir(out) if f.endswith(".deb")]
+    total = sum(os.path.getsize(os.path.join(out, f)) for f in debs)
+    log("共 %d 个 deb，%s" % (len(debs), U.human(total)))
+    script = os.path.join(out, "install-offline.sh")
+    with open(script, "w") as f:
+        f.write("#!/bin/sh\nset -e\ncd \"$(dirname \"$0\")\"\n"
+                "dpkg -i --force-depends ./*.deb || true\n"
+                "dpkg --configure -a || true\n")
+    os.chmod(script, 0o755)
+    tar = out.rstrip("/") + "-bundle.tar.gz"
+    with tarfile.open(tar, "w:gz") as t:
+        t.add(out, arcname=os.path.basename(out))
+    log("打包完成：%s（%s）" % (tar, U.human(os.path.getsize(tar))))
+    return tar
+
+
+def install_dir(path, log=print):
+    debs = [os.path.join(path, f) for f in os.listdir(path) if f.endswith(".deb")]
+    if not debs:
+        log("目录里没有 deb：%s" % path)
+        return 1
+    log("安装 %d 个包…" % len(debs))
+    rc, so, se = U.run("dpkg -i --force-depends %s" % " ".join("'%s'" % d for d in debs),
+                       timeout=900, root=True)
+    log((so or se).strip()[-2000:])
+    rc, so, se = U.run("apt-get -f install -y", timeout=600, root=True)
+    log("补依赖：%s" % ((so or se).strip()[-800:] or "完成"))
+    return rc
+
+
+def cli():
+    if "--fetch" in sys.argv:
+        fetch(sys.argv[sys.argv.index("--fetch") + 1:])
+    elif "--install" in sys.argv:
+        install_dir(sys.argv[sys.argv.index("--install") + 1], print)
+    else:
+        print("用法：mintui-offline --fetch <包名...>   或   --install <目录>")
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 离线搬运", height=560)
+    app.log("步骤一：在能上网的机器上，填包名，点“下载并打包”")
+    app.log("步骤二：把生成的 bundle.tar.gz 拷到目标机器，解压后运行 install-offline.sh")
+    app.log("")
+    e = app.entry("htop vlc fcitx5")
+    app.button("下载并打包", lambda: app.run_async(lambda: fetch(e.get_text().split(), log=app.log)))
+    app.log("也可以直接指定一个装好 deb 的目录来安装：")
+    d = app.entry(OUT)
+    app.button("安装这个目录", lambda: app.run_async(lambda: install_dir(d.get_text(), app.log)))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

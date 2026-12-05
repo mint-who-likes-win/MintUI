@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 系统搬家
+Comment=把当前系统打成 rootfs，搬到另一块盘
+Exec=mintui-clone
+Icon=applications-system
+Terminal=false
+Categories=System;

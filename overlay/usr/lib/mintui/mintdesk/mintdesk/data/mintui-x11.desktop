@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI Desk (X11)
+Name[zh_CN]=MintUI 桌面（X11 兜底）
+Comment=自研桌面壳，X11 兼容会话
+Exec=/usr/local/bin/mintui-session-x11
+TryExec=/usr/local/bin/mintui-session-x11
+Icon=mintui
+DesktopNames=MintUI

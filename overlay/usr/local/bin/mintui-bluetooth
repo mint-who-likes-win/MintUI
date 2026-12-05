@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-bluetooth —— 蓝牙开关与配对（1.1 新增）
+
+bluetoothctl 的交互界面反人类，这里只做三件常做的事：开/关、扫描 10 秒、
+配对并信任指定地址。扫描结果会顺手列出，免得你再去敲 devices。
+"""
+
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def status(log):
+    if not U.has("bluetoothctl"):
+        log("没装 bluez，先 apt install bluez")
+        return False
+    rc, so, _ = U.run("bluetoothctl show 2>/dev/null | grep -E 'Controller|Powered|Discoverable|Name'")
+    log("[适配器]\n" + (so or "没有蓝牙适配器"))
+    rc, so, _ = U.run("bluetoothctl devices 2>/dev/null")
+    log("[已配对]\n" + (so or "无"))
+    return "Powered: yes" in so
+
+
+def power(on, log):
+    log(U.run("bluetoothctl power %s" % ("on" if on else "off"))[1] or ("蓝牙已%s" % ("开" if on else "关")))
+
+
+def scan(log, secs=10):
+    log("扫描 %d 秒…" % secs)
+    U.run("bluetoothctl --timeout %d scan on" % secs, timeout=secs + 15)
+    rc, so, _ = U.run("bluetoothctl devices")
+    log(so or "没扫到设备")
+
+
+def pair(mac, log):
+    rc, so, se = U.run("bluetoothctl pair %s; bluetoothctl trust %s; bluetoothctl connect %s" % (mac, mac, mac), timeout=60)
+    log((so or se).strip()[-1200:] or "完成")
+
+
+def cli():
+    status(print)
+    if "--on" in sys.argv:
+        power(True, print)
+    if "--off" in sys.argv:
+        power(False, print)
+    if "--scan" in sys.argv:
+        scan(print)
+    if "--pair" in sys.argv:
+        pair(sys.argv[sys.argv.index("--pair") + 1], print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 蓝牙", height=520)
+    mac = app.entry("AA:BB:CC:DD:EE:FF")
+    app.button("状态", lambda: app.run_async(lambda: (app.clear(), status(app.log))))
+    app.button("开", lambda: app.run_async(lambda: power(True, app.log)))
+    app.button("关", lambda: app.run_async(lambda: power(False, app.log)))
+    app.button("扫描", lambda: app.run_async(lambda: scan(app.log)))
+    app.button("配对", lambda: app.run_async(lambda: pair(mac.get_text(), app.log)))
+    app.run_async(lambda: status(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

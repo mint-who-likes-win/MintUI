@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 快传
+Comment=手机扫码上传下载文件
+Exec=mintui-share
+Icon=applications-system
+Terminal=false
+Categories=Network;Utility;

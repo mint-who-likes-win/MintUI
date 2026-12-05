@@ -1,0 +1,85 @@
+#!/bin/bash
+# mintui-snapshot —— 系统还原点（1.1 新增）
+#
+# 只做"能救回来"的那部分：/etc、mint 的数据库、apt 源与包选择、GRUB 默认项。
+# 不做整盘镜像（那玩意体积大、还原慢，真出事不如重装）。
+#
+#   mintui-snapshot create [标签]   建一个还原点
+#   mintui-snapshot list            列出还原点
+#   mintui-snapshot restore <编号>  还原（会先给当前状态再建一个 auto 点）
+#   mintui-snapshot prune [保留数]   只留最近 N 个（默认 8）
+set -euo pipefail
+
+DIR=/var/backups/mintui/snapshots
+KEEP=8
+mkdir -p "$DIR"
+
+now_id() { date +%Y%m%d-%H%M%S; }
+
+cmd_create() {
+  local label="${1:-manual}"
+  local id; id="$(now_id)"
+  local tmp; tmp="$(mktemp -d)"
+  mkdir -p "$tmp/meta"
+  cp -a /etc "$tmp/etc"
+  [ -f /var/lib/mintui/db.sqlite3 ] && cp -a /var/lib/mintui/db.sqlite3 "$tmp/meta/mintui-db.sqlite3" || true
+  { dpkg --get-selections 2>/dev/null || true; } > "$tmp/meta/dpkg-selections.txt"
+  { apt-mark showmanual 2>/dev/null || true; } > "$tmp/meta/apt-manual.txt"
+  [ -f /boot/grub/grubenv ] && cp -a /boot/grub/grubenv "$tmp/meta/grubenv" || true
+  {
+    echo "id=$id"
+    echo "label=$label"
+    echo "created=$(date -Iseconds)"
+    echo "kernel=$(uname -r)"
+    echo "host=$(hostname)"
+    echo "profile=$(cat /etc/mintui/profile.conf 2>/dev/null | tr '\n' ' ')"
+  } > "$tmp/meta/snapshot.conf"
+  tar -C "$tmp" -cf - . | zstd -q -19 -o "$DIR/$id.tar.zst"
+  rm -rf "$tmp"
+  echo "已创建还原点：$DIR/$id.tar.zst（$label）"
+}
+
+cmd_list() {
+  echo "编号                标签                 大小"
+  for f in "$DIR"/*.tar.zst; do
+    [ -e "$f" ] || continue
+    local id; id="$(basename "$f" .tar.zst)"
+    local label
+    label="$(tar --zstd -xOf "$f" ./meta/snapshot.conf 2>/dev/null | sed -n 's/^label=//p')"
+    printf '%-19s %-20s %s\n' "$id" "${label:-?}" "$(du -h "$f" | cut -f1)"
+  done
+}
+
+cmd_restore() {
+  local id="${1:-}"
+  [ -n "$id" ] || { echo "用法：mintui-snapshot restore <编号>"; exit 1; }
+  local f="$DIR/$id.tar.zst"
+  [ -e "$f" ] || { echo "没有这个还原点：$id"; exit 1; }
+  echo "还原前先给当前 /etc 建一个 auto 点……"
+  cmd_create "auto-before-restore-$id"
+  local tmp; tmp="$(mktemp -d)"
+  tar --zstd -xf "$f" -C "$tmp"
+  echo "还原 /etc ……"
+  rsync -aHAX --delete "$tmp/etc/" /etc/ || cp -a "$tmp/etc/." /etc/
+  if [ -f "$tmp/meta/mintui-db.sqlite3" ]; then
+    install -D -m644 "$tmp/meta/mintui-db.sqlite3" /var/lib/mintui/db.sqlite3
+  fi
+  rm -rf "$tmp"
+  echo "完成。桌面/服务相关改动建议重启后确认。"
+}
+
+cmd_prune() {
+  local keep="${1:-$KEEP}"
+  ls -1 "$DIR"/*.tar.zst 2>/dev/null | sort | head -n -"$keep" | while read -r f; do
+    echo "删除旧还原点：$(basename "$f")"
+    rm -f "$f"
+  done
+}
+
+case "${1:-list}" in
+  create) shift; cmd_create "${1:-manual}" ;;
+  list) cmd_list ;;
+  restore) shift; cmd_restore "${1:-}" ;;
+  prune) shift; cmd_prune "${1:-$KEEP}" ;;
+  *) echo "用法：mintui-snapshot {create [标签]|list|restore <编号>|prune [N]}"; exit 1 ;;
+esac

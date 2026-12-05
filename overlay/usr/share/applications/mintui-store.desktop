@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 应用商店
+Comment=图形化 mint 包管理，可回滚
+Exec=mintui-store
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mint.png
+Terminal=false
+Categories=System;

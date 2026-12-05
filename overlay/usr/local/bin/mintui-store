@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-store —— mint 包管理器的图形前端（1.1 新增）
+
+只做三件事：看仓库里有什么、装、卸。所有重活交给 `mint`，这里不重写装包逻辑，
+所以签名校验、内容寻址、世代回滚全都还是那一套。
+"""
+
+import json
+import os
+import subprocess
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+APP = "MintUI 应用仓库"
+
+
+def mint(*args, timeout=180):
+    cmd = ["mint"] + list(args)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return p
+
+
+def mint_json(*args):
+    # --json 是 mint 的全局参数，必须放在子命令前面
+    p = subprocess.run(["mint", "--json"] + list(args),
+                       capture_output=True, text=True, timeout=180)
+    try:
+        return json.loads(p.stdout or "{}")
+    except Exception:
+        return {}
+
+
+def privileged():
+    if os.geteuid() == 0:
+        return []
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+        return ["sudo", "-n"]
+    if subprocess.run(["which", "pkexec"], capture_output=True).returncode == 0:
+        return ["pkexec"]
+    return None
+
+
+class Store(Gtk.Window):
+    def __init__(self):
+        super().__init__(title=APP)
+        self.set_default_size(980, 640)
+        self.set_border_width(14)
+        self.rows = []
+        self.sel = None
+        self.vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.add(self.vbox)
+
+        head = Gtk.Box(spacing=10)
+        self.search = Gtk.SearchEntry()
+        self.search.set_placeholder_text("搜包名 / 说明 / 标签")
+        self.search.connect("search-changed", lambda *a: self.reload())
+        head.pack_start(self.search, True, True, 0)
+        b = Gtk.Button(label="刷新")
+        b.connect("clicked", lambda *a: self.reload())
+        head.pack_start(b, False, False, 0)
+        self.vbox.pack_start(head, False, False, 0)
+
+        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.store = Gtk.ListStore(str, str, str, str)
+        view = Gtk.TreeView(model=self.store)
+        for i, t in enumerate(("包名", "仓库版本", "已装", "说明")):
+            r = Gtk.CellRendererText()
+            col = Gtk.TreeViewColumn(t, r, text=i)
+            col.set_resizable(True)
+            view.append_column(col)
+        sel = view.get_selection()
+        sel.connect("changed", self.on_select)
+        sc = Gtk.ScrolledWindow()
+        sc.add(view)
+        paned.add1(sc)
+
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.detail = Gtk.Label(xalign=0, wrap=True)
+        self.detail.set_selectable(True)
+        right.pack_start(self.detail, False, False, 0)
+        self.log = Gtk.TextView()
+        self.log.set_editable(False)
+        self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        lsc = Gtk.ScrolledWindow()
+        lsc.add(self.log)
+        right.pack_start(lsc, True, True, 0)
+        btns = Gtk.Box(spacing=8)
+        self.b_install = Gtk.Button(label="安装 / 升级")
+        self.b_install.connect("clicked", lambda *a: self.action("install"))
+        self.b_remove = Gtk.Button(label="卸载")
+        self.b_remove.connect("clicked", lambda *a: self.action("remove"))
+        self.b_rollback = Gtk.Button(label="回滚到上一代")
+        self.b_rollback.connect("clicked", lambda *a: self.action("rollback"))
+        for x in (self.b_install, self.b_remove, self.b_rollback):
+            btns.pack_start(x, False, False, 0)
+        right.pack_start(btns, False, False, 0)
+        paned.add2(right)
+        self.vbox.pack_start(paned, True, True, 0)
+
+        self.reload()
+
+    def write(self, text):
+        buf = self.log.get_buffer()
+        buf.insert(buf.get_end_iter(), text + "\n")
+        return False
+
+    def reload(self):
+        self.store.clear()
+        self.rows = []
+        kw = self.search.get_text().strip().lower()
+        data = mint_json("list", "-a")
+        for row in data.get("packages", []):
+            name, ver, have, _files, summary = (row + [""] * 5)[:5]
+            if kw and kw not in (" ".join(map(str, (name, summary)))).lower():
+                continue
+            self.rows.append(row)
+            self.store.append([name, str(ver), str(have), str(summary)])
+        pkgs = data.get("packages", [])
+        if not pkgs:
+            r = mint("list", "-a")
+            msg = (r.stdout or r.stderr or "").strip().splitlines()
+            if msg:
+                self.write("⚠ " + msg[0][:120])
+                return
+        self.write("仓库共 %d 个包（筛选后 %d）" % (len(pkgs), len(self.rows)))
+
+    def on_select(self, selection):
+        model, it = selection.get_selected()
+        if not it:
+            self.sel = None
+            return
+        self.sel = model[it][0]
+        info = mint_json("info", "--available", self.sel) if False else None
+        p = mint("info", "-a", self.sel)
+        self.detail.set_markup("<b>%s</b>\n%s" % (GLib.markup_escape_text(self.sel),
+                                                 GLib.markup_escape_text((p.stdout or p.stderr)[:1500])))
+
+    def action(self, what):
+        if not self.sel:
+            self.write("先选一个包")
+            return
+        pre = privileged()
+        if pre is None:
+            self.write("没有可用的提权方式（sudo/pkexec 都不可用），请在终端里跑 mint %s %s" % (what, self.sel))
+            return
+        args = {"install": ["install", "-y", self.sel],
+                "remove": ["remove", self.sel],
+                "rollback": ["rollback"]}[what]
+
+        def work():
+            cmd = pre + ["mint"] + args
+            self.write("$ " + " ".join(cmd))
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                self.write((p.stdout or "")[-4000:])
+                self.write((p.stderr or "")[-2000:])
+            except Exception as e:  # noqa: BLE001
+                self.write("失败：%s" % e)
+            GLib.idle_add(self.reload)
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+
+def main():
+    w = Store()
+    w.connect("destroy", Gtk.main_quit)
+    w.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

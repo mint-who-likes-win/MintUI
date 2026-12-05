@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-gpu —— 显卡识别与驱动状态（1.1 新增）
+
+不吹“一键装驱动”。先把事实摆出来：哪块卡、现在挂的什么内核模块、
+有没有 firmware、GL 渲染器是谁、Vulkan 能不能用。有 Intel+NV 双显卡的
+机器顺手告诉你怎么用独显跑单个程序（DRI_PRIME）。
+"""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def info(log):
+    rc, so, _ = U.run("lspci -k | grep -A3 -E 'VGA|3D|Display'")
+    log("[显卡与内核模块]\n" + (so or "读不到 lspci"))
+    for pkg in ("mesa-utils", "vulkan-tools"):
+        if not U.has(pkg.split("-")[0]):
+            pass
+    rc, so, _ = U.run("glxinfo -B 2>/dev/null | grep -E 'OpenGL renderer|OpenGL version|Device:'")
+    log("\n[GL]\n" + (so or "glxinfo 未装（apt install mesa-utils）"))
+    rc, so, _ = U.run("vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName|apiVersion' | head -6")
+    log("\n[Vulkan]\n" + (so or "vulkaninfo 未装或不可用"))
+    rc, so, _ = U.run("ls /lib/firmware/i915 2>/dev/null | head -3; ls /lib/firmware/nvidia 2>/dev/null | head -3")
+    log("\n[固件]\n" + (so or "没有对应固件目录"))
+    rc, so, _ = U.run("lspci | grep -cE 'VGA|3D'")
+    n = so.strip()
+    if n.isdigit() and int(n) >= 2:
+        log("\n检测到 %s 块显示设备：单程序用独显请加环境变量 DRI_PRIME=1，例如 DRI_PRIME=1 glxinfo -B" % n)
+
+
+def load_modules(log):
+    rc, so, _ = U.run("lsmod | grep -E 'i915|amdgpu|radeon|nouveau|nvidia|virtio_gpu'")
+    log("已加载图形模块：\n" + (so or "无"))
+
+
+def cli():
+    info(print)
+    load_modules(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 显卡")
+    app.button("重新检测", lambda: app.run_async(lambda: (app.clear(), info(app.log), load_modules(app.log)))
+               )
+    app.run_async(lambda: (info(app.log), load_modules(app.log)))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

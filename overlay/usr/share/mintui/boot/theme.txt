@@ -1,4 +1,36 @@
 title-text: ""
-desktop-image: "bg.png"
-desktop-color: "#0A1210"
-+ boot_menu { left=6% top=30% width=88% height=56% item_height=36 item_padding=8 item_spacing=2 icon_width=0 icon_height=0 item_color="#C9D6E4" selected_item_color="#63E2A8" }
+desktop-image: "background.png"
+desktop-color: "#080c0b"
+
++ boot_menu {
+    left = 22%
+    top = 28%
+    width = 54%
+    height = 42%
+    item_font = "MintUI Sans 16"
+    item_color = "#b9c9c2"
+    selected_item_color = "#7ff0c0"
+    item_height = 30
+    item_spacing = 6
+    item_padding = 8
+}
+
++ label {
+    left = 0
+    top = 9%
+    width = 100%
+    align = "center"
+    color = "#7ff0c0"
+    font = "MintUI Sans 16"
+    text = "MintUI 1.1 Pro"
+}
+
++ label {
+    left = 0
+    top = 88%
+    width = 100%
+    align = "center"
+    color = "#a9c0b6"
+    font = "MintUI Sans 16"
+    text = "↑ ↓ 选择    Enter 确认"
+}

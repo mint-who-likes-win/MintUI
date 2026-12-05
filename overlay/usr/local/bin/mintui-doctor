@@ -1,0 +1,124 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-doctor —— 整机体检（1.1 新增）
+
+1.0 的 `mint doctor` 只看包库；这个看整台机器：磁盘空间与 SMART、
+journal 错误、失败单元、dpkg 半装状态、软链断链、/etc 权限、温度与负载。
+图形界面点“一键修复”会做安全的那几件事（修半装包、清失败单元、修断链）。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def collect(log):
+    items, bad = [], []
+
+    def add(name, ok, detail="", fixable=False):
+        items.append((name, ok, detail, fixable))
+        if not ok:
+            bad.append(name)
+        log(("  OK  " if ok else "  !!  ") + name + (("  —  " + detail) if detail else ""))
+
+    rc, so, se = U.run("df -x tmpfs -x devtmpfs -x squashfs -P -k")
+    worst = None
+    for line in so.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        use = int(parts[4].rstrip("%") or 0)
+        if worst is None or use > worst[1]:
+            worst = (parts[5], use)
+    add("磁盘空间", bool(worst and worst[1] < 92),
+        "%s 已用 %d%%" % worst if worst else "读不到 df", fixable=False)
+
+    if U.has("smartctl"):
+        rc, so, _ = U.run("smartctl -H /dev/$(lsblk -ndo PKNAME $(findmnt -n -o SOURCE /) 2>/dev/null) 2>/dev/null", root=True)
+        ok = "PASSED" in so or "OK" in so
+        add("磁盘 SMART", ok, (so.splitlines()[-1][:70] if so.strip() else "无 SMART 数据"))
+    else:
+        add("磁盘 SMART", True, "未装 smartmontools，跳过")
+
+    rc, so, _ = U.run("journalctl -b -p err --no-pager -n 40 2>/dev/null")
+    errs = [l for l in so.splitlines() if l and not l.startswith("-- ")]
+    add("本次开机错误日志", len(errs) <= 3, "%d 条 err" % len(errs))
+
+    rc, so, _ = U.run("systemctl --failed --no-legend --no-pager")
+    nfail = len([l for l in so.splitlines() if l.strip()])
+    add("失败的服务", nfail == 0, "%d 个" % nfail, fixable=True)
+
+    rc, so, _ = U.run("dpkg -C 2>/dev/null")
+    half = len([l for l in so.splitlines() if l.strip()])
+    add("半装/损坏的 deb 包", half == 0, "%d 个" % half, fixable=True)
+
+    rc, so, _ = U.run("mint doctor 2>&1", timeout=90)
+    add("mint 包库一致性", "孤儿" not in so or "0 " in so, (so.splitlines()[-1][:70] if so.strip() else ""), fixable=True)
+
+    rc, so, _ = U.run("find /usr/lib/mintui/store -type l ! -exec test -e {} \\; -print 2>/dev/null | head -20")
+    broken = len([l for l in so.splitlines() if l.strip()])
+    add("包库断链", broken == 0, "%d 条" % broken, fixable=True)
+
+    rc, so, _ = U.run("awk -F: '($3==0 && $1!=\"root\"){print $1}' /etc/passwd")
+    add("非 root 的 UID 0 账户", not so.strip(), so.strip()[:60])
+
+    rc, so, _ = U.run("stat -c '%a %n' /etc/shadow /etc/passwd /etc/sudoers 2>/dev/null")
+    perms_ok = True
+    for line in so.splitlines():
+        name = line.split()[-1]
+        mode = line.split()[0]
+        if name.endswith("shadow") and mode not in ("640", "600", "000"):
+            perms_ok = False
+        if name.endswith("sudoers") and mode in ("666", "777"):
+            perms_ok = False
+    add("/etc 关键文件权限", perms_ok, so.replace("\n", " | ")[:70])
+
+    rc, so, _ = U.run("cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null")
+    temps = [int(x) / 1000.0 for x in so.split() if x.strip().isdigit()]
+    if temps:
+        add("温度", max(temps) < 85, "最高 %.1f°C" % max(temps))
+    else:
+        add("温度", True, "无传感器")
+
+    load = os.getloadavg()[0]
+    cores = os.cpu_count() or 1
+    add("系统负载", load < cores * 2, "%.2f / %d 核" % (load, cores))
+
+    rc, so, _ = U.run("free -m | awk '/MemTotal|SwapTotal/{print $2}'")
+    vals = [int(x) for x in so.split() if x.isdigit()]
+    if len(vals) >= 2:
+        add("内存与交换", True, "%d MiB RAM / %d MiB swap" % (vals[0], vals[1]))
+
+    return items, bad
+
+
+def fix(log):
+    log("开始修：半装包 / 失败单元 / 包库断链")
+    log(U.run("apt-get -f install -y", timeout=300, root=True)[1][-1500:])
+    log(U.run("systemctl reset-failed", root=True)[1])
+    log(U.run("mint doctor --fix", timeout=120, root=True)[1][-1500:])
+    log("修完，重新体检：")
+
+
+def cli():
+    items, bad = collect(print)
+    print("\n结论：%s" % ("全部通过" if not bad else "有 %d 项需要处理：%s" % (len(bad), "、".join(bad))))
+    if "--fix" in sys.argv:
+        fix(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 体检")
+    app.button("重新体检", lambda: app.run_async(lambda: (app.clear(), collect(app.log)) and None))
+    app.button("一键修复", lambda: app.run_async(lambda: (fix(app.log), (app.clear(), collect(app.log)))))
+    app.button("导出报告", lambda: open(os.path.expanduser("~/mintui-doctor.txt"), "w").write(
+        app.buf.get_text(app.buf.get_start_iter(), app.buf.get_end_iter(), False)) and app.log("已写到 ~/mintui-doctor.txt"))
+    app.run_async(lambda: collect(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

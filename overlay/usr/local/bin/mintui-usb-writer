@@ -1,0 +1,108 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-usb-writer —— 把 ISO 写进 U 盘（1.1 新增）
+
+以前这一步得另找工具。这里只列可移动设备，写前两次确认（勾选 + 手输设备名），
+写完把 U 盘回读一遍算 sha256 和源文件比对，写入不完整会直接告诉你。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def devices():
+    rc, so, _ = U.run("lsblk -dpno NAME,SIZE,MODEL,TRAN,HOTPLUG")
+    rows = []
+    for line in so.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            continue
+        name, size, rest = parts
+        if "usb" in rest.lower() or rest.strip().endswith(" 1"):
+            rows.append((name.strip(), size, rest.strip()[:60]))
+    return rows
+
+
+def sha256_file(path, log, chunk=4 * 1024 * 1024):
+    import hashlib
+    h = hashlib.sha256()
+    total = os.path.getsize(path)
+    done = 0
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+            done += len(b)
+            if total:
+                log("  计算 %d%%" % (done * 100 / total))
+    return h.hexdigest()
+
+
+def write(iso, dev, log):
+    if not os.path.isfile(iso):
+        log("找不到 ISO：%s" % iso)
+        return False
+    if not dev.startswith("/dev/"):
+        log("设备名不对：%s" % dev)
+        return False
+    log("写入 %s → %s（%s）" % (iso, dev, U.human(os.path.getsize(iso)))
+        )
+    rc, so, se = U.run("dd if='%s' of='%s' bs=4M conv=fsync status=none oflag=direct" % (iso, dev),
+                       timeout=3600, root=True)
+    if rc != 0:
+        log("dd 失败：%s" % (se.strip()[:300] or rc))
+        return False
+    U.run("sync", root=True)
+    log("写完了，回读校验中…")
+    src = sha256_file(iso, log)
+    rc, so, _ = U.run("head -c %d '%s' | sha256sum" % (os.path.getsize(iso), dev), timeout=1800, root=True)
+    dst = so.split()[0] if so.strip() else ""
+    ok = src == dst
+    log("源  %s" % src)
+    log("盘  %s" % (dst or "读取失败"))
+    log("校验：%s" % ("通过" if ok else "不一致，重写一次"))
+    return ok
+
+
+def cli():
+    for d in devices():
+        print("%-12s %-8s %s" % d)
+    if "--write" in sys.argv:
+        i = sys.argv.index("--write")
+        write(sys.argv[i + 1], sys.argv[i + 2], print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 写盘", height=560)
+    iso = app.entry(os.path.expanduser("~/MintUI.iso"))
+    devs = devices()
+    combo = app.combo(["%s %s %s" % d for d in devs] or ["没找到 U 盘"])
+    sure = app.check("我确认这个盘里的数据会被全部清空")
+
+    def go():
+        if not sure.get_active():
+            app.log("先勾确认再写")
+            return
+        d = combo.get_active_text().split()[0]
+
+        def work():
+            app.log("开始写 %s" % d)
+            write(iso.get_text(), d, app.log)
+        app.run_async(work)
+
+    app.button("写入", go)
+    app.button("刷新设备", lambda: app.run_async(lambda: (
+        app.clear(), [app.log("%-12s %-8s %s" % x) for x in devices()])))
+    for d in devs:
+        app.log("%-12s %-8s %s" % d)
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

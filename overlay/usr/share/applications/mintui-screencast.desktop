@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 截图录屏
+Comment=全屏/选区截图，开始/停止录屏
+Exec=mintui-screencast
+Icon=applications-system
+Terminal=false
+Categories=Utility;Graphics;

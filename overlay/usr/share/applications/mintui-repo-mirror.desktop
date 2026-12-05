@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 换源
+Comment=测速选最快的 Debian 镜像，可还原
+Exec=mintui-repo-mirror
+Icon=applications-system
+Terminal=false
+Categories=System;Settings;

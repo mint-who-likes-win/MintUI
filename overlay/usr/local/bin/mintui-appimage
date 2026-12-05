@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-appimage —— AppImage 装进菜单（1.1 新增）
+
+AppImage 的麻烦在于：每次都要 chmod、图标不会进菜单、版本一多就找不到。
+这里做三件事：放到 ~/Applications、从包里抠出图标、生成 .desktop 并登记，
+以后在菜单里点就行。卸载只删登记和文件，不碰别的东西。
+"""
+
+import glob
+import os
+import shutil
+import stat
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+APP_DIR = os.path.expanduser("~/Applications")
+DESK_DIR = os.path.expanduser("~/.local/share/applications")
+ICON_DIR = os.path.expanduser("~/.local/share/icons")
+
+
+def installed():
+    rows = []
+    for f in sorted(glob.glob(os.path.join(DESK_DIR, "mintui-appimage-*.desktop"))):
+        rows.append((f, U.out("grep -m1 '^Name=' '%s' | cut -d= -f2-" % f) or os.path.basename(f)))
+    return rows
+
+
+def install(path, log):
+    if not os.path.isfile(path):
+        log("找不到文件：%s" % path)
+        return None
+    os.makedirs(APP_DIR, exist_ok=True)
+    os.makedirs(DESK_DIR, exist_ok=True)
+    name = os.path.basename(path).replace(".AppImage", "").replace(".appimage", "")
+    dst = os.path.join(APP_DIR, name + ".AppImage")
+    shutil.copy2(path, dst)
+    os.chmod(dst, os.stat(dst).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    log("已放到 %s" % dst)
+
+    icon = ""
+    os.makedirs(ICON_DIR, exist_ok=True)
+    try:
+        if U.has("unsquashfs"):
+            tmp = "/tmp/appimg-icon"
+            shutil.rmtree(tmp, ignore_errors=True)
+            if U.run("unsquashfs -q -d %s '%s' '*.png' '*.svg' '*.xpm' '*.DirIcon'" % (tmp, dst), timeout=120)[0] == 0:
+                cands = [p for p in glob.glob(tmp + "/**/*", recursive=True)
+                         if p.lower().endswith((".png", ".svg", ".xpm")) or p.endswith(".DirIcon")]
+                if cands:
+                    icon = os.path.join(ICON_DIR, name + os.path.splitext(cands[0])[1])
+                    shutil.copy2(cands[0], icon)
+                    log("图标：%s" % icon)
+    except Exception as e:  # noqa: BLE001
+        log("抠图标失败（不影响用）：%s" % e)
+
+    desk = os.path.join(DESK_DIR, "mintui-appimage-%s.desktop" % name)
+    open(desk, "w").write(
+        "[Desktop Entry]\nType=Application\nName=%s\nExec=\"%s\"\nIcon=%s\n"
+        "Terminal=false\nCategories=Utility;\nComment=由 MintUI 登记的 AppImage\n"
+        % (name, dst, icon or "application-x-executable"))
+    log("菜单项：%s" % desk)
+    return desk
+
+
+def uninstall(name, log):
+    for f in installed():
+        if name in f[1] or name == os.path.basename(f[0])[6:-8]:
+            os.unlink(f[0])
+            target = os.path.join(APP_DIR, name + ".AppImage")
+            if os.path.exists(target):
+                os.unlink(target)
+            log("已卸载 %s" % name)
+            return True
+    log("没找到 %s" % name)
+    return False
+
+
+def cli():
+    for f, n in installed():
+        print("%-24s %s" % (n[:24], f))
+    if "--install" in sys.argv:
+        install(sys.argv[sys.argv.index("--install") + 1], print)
+    if "--remove" in sys.argv:
+        uninstall(sys.argv[sys.argv.index("--remove") + 1], print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI AppImage")
+    e = app.entry(os.path.expanduser("~/下载/"))
+    app.button("装进菜单", lambda: app.run_async(lambda: install(e.get_text().strip(), app.log)))
+    for f, n in installed():
+        app.log("%-24s %s" % (n[:24], f))
+    app.button("刷新", lambda: (app.clear(), [app.log("%-24s %s" % (n[:24], f)) for f, n in installed()]))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

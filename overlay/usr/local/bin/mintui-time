@@ -1,0 +1,65 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-time —— 时区与校时（1.1 新增）
+
+时间不对会连累一堆事：https 证书报错、apt 报签名过期、日志时间全乱。
+这里看 timedatectl、改时区、开关自动校时、立刻对一次表。
+"""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+ZONES = ["Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Tokyo",
+         "Europe/London", "Europe/Paris", "America/New_York", "America/Los_Angeles", "UTC"]
+
+
+def status(log):
+    log(U.run("timedatectl status 2>&1")[1] or "timedatectl 不可用")
+
+
+def set_zone(z, log):
+    rc, so, se = U.run("timedatectl set-timezone %s" % z, root=True)
+    log((so or se).strip() or ("时区已设为 " + z))
+    status(log)
+
+
+def ntp(on, log):
+    rc, so, se = U.run("timedatectl set-ntp %s" % ("true" if on else "false"), root=True)
+    log((so or se).strip() or ("自动校时已%s" % ("开" if on else "关")))
+
+
+def sync_now(log):
+    if U.has("chronyc"):
+        log(U.run("chronyc makestep 2>&1", root=True)[1])
+    elif U.has("ntpdate"):
+        log(U.run("ntpdate -u ntp.aliyun.com 2>&1", root=True)[1])
+    else:
+        U.run("systemctl restart systemd-timesyncd", root=True)
+        log(U.run("timedatectl status | grep -E 'Time|synchronized'")[1])
+    status(log)
+
+
+def cli():
+    status(print)
+    if "--zone" in sys.argv:
+        set_zone(sys.argv[sys.argv.index("--zone") + 1], print)
+    if "--sync" in sys.argv:
+        sync_now(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 时间", height=520)
+    z = app.combo(ZONES)
+    app.button("当前状态", lambda: app.run_async(lambda: (app.clear(), status(app.log))))
+    app.button("改时区", lambda: app.run_async(lambda: set_zone(z.get_active_text(), app.log)))
+    app.button("开自动校时", lambda: app.run_async(lambda: ntp(True, app.log)))
+    app.button("马上对表", lambda: app.run_async(lambda: sync_now(app.log)))
+    app.run_async(lambda: status(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

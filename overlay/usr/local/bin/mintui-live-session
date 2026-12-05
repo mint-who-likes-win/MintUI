@@ -1,25 +1,98 @@
 #!/bin/sh
-# MintUI live 会话：只有安装器，没有试用桌面
-export DISPLAY="${DISPLAY:-:0}"
+# MintUI 1.1 live 启动：
+#
+#   开机默认：安装器独占整屏，**不启动任何桌面环境**（只临时起 openbox 当窗口管理器外壳，
+#   否则 GTK 的全屏请求没人理）。到这里为止屏幕上只有安装器。
+#
+#   只有在安装器里点“先试用，不安装”之后，才会在**另一个全新的 X**（:1 / vt7）里
+#   startx + xhost + gnome-session 起 GNOME 桌面。安装器那个 X 不动、也不清，避免
+#   “旧 X 上硬塞桌面”导致黑屏。
 export XDG_SESSION_TYPE=x11
-export XDG_CURRENT_DESKTOP=MintUI
+export XDG_CURRENT_DESKTOP=GNOME
+export XDG_SESSION_DESKTOP=gnome
 
 LOG=/tmp/mintui-install.log
-printf '[live] starting the installer directly (no trial desktop)\n' | tee -a "$LOG" > /dev/ttyS0 2>/dev/null
+TRIAL=/tmp/mintui-trial
 
-# 等 udev 把 USB / I2C 设备枚举完，否则 X 起来时可能一个指针设备都没有
+log() { printf '%s\n' "$*" | tee -a "$LOG" > /dev/ttyS0 2>/dev/null; }
+
+# 清掉可能残留的 :0 锁（上一轮 X 崩溃时）——只在没有 X 进程时动手
+if [ -e /tmp/.X0-lock ] && ! pgrep -x Xorg >/dev/null 2>&1 && ! pgrep -x X >/dev/null 2>&1; then
+    rm -f /tmp/.X0-lock
+    rm -rf /tmp/.X11-unix/X0
+fi
+
+U=mintui
+id "$U" >/dev/null 2>&1 || U=root
+UID_U=$(id -u "$U")
+RUNDIR="/run/user/$UID_U"
+[ -d "$RUNDIR" ] || { mkdir -p "$RUNDIR" 2>/dev/null; chown "$UID_U:$UID_U" "$RUNDIR" 2>/dev/null; }
+
 udevadm settle --timeout=8 2>/dev/null || true
-# 预热触屏与常见 USB 无线网卡驱动（不写死在配置里，能加载就加载）
 for m in i2c-hid i2c-hid-acpi hid-multitouch hid-elan wacom wacom-wacom \
          r8188eu rtl8192cu rtl8xxxu mt7601u mt76x0u mt76x2u mt7663u mt7921u \
          ath9k-htc carl9170 zd1201; do
     modprobe "$m" 2>/dev/null || true
 done
 sleep 1
-# 没有 DRM 设备就没有硬件 GL，强制软件渲染，保证安装器能画出来
-if [ ! -e /dev/dri/card0 ]; then
-    export LIBGL_ALWAYS_SOFTWARE=1
-    export GALLIUM_DRIVER=llvmpipe
+# Live 环境统一软件渲染，见 mintui-desktop-session 里的说明
+export LIBGL_ALWAYS_SOFTWARE=1
+export GALLIUM_DRIVER=llvmpipe
+export GNOME_SHELL_SOFTWARE_RENDERING=1
+# 现场纠正 /home/mintui 属主，避免桌面组件写不了配置
+chown -R "$UID_U:$UID_U" "/home/mintui" 2>/dev/null || true
+
+DISPLAY="${DISPLAY:-:0}" xhost +local: >/dev/null 2>&1 || true
+
+start_desktop() {
+    log '[live] starting GNOME desktop on a fresh X (:1 / vt7)'
+    touch /tmp/mintui-trial-desktop
+    if ! command -v startx >/dev/null 2>&1 || ! command -v gnome-session >/dev/null 2>&1; then
+        log '[live] startx/gnome-session missing, cannot start desktop'
+        return 1
+    fi
+    rm -f /tmp/.X1-lock
+    rm -rf /tmp/.X11-unix/X1
+    startx /usr/local/bin/mintui-desktop-session -- :1 vt7 -nolisten tcp
+    log "[live] desktop session ended rc=$?"
+    return 0
+}
+
+# ---------- 第一段：安装器独占整屏 ----------
+rm -f "$TRIAL"
+log '[live] installer-first mode: no desktop until "try without installing"'
+
+WM_PID=""
+if command -v openbox >/dev/null 2>&1; then
+    DISPLAY="${DISPLAY:-:0}" openbox >/dev/null 2>&1 &
+    WM_PID=$!
+    log "[live] openbox($WM_PID) up as fullscreen shim"
+    sleep 1
 fi
 
-exec /usr/local/bin/mintui-install
+if command -v mintui-install >/dev/null 2>&1; then
+    log '[live] launching installer fullscreen (root, no desktop)'
+    # 安装器输出同时进 /tmp/mintui-install.log 和串口，出问题能直接抓日志
+    DISPLAY="${DISPLAY:-:0}" /usr/local/bin/mintui-install 2>&1 \
+        | tee -a "$LOG" | tee -a /dev/ttyS0
+else
+    log '[live] mintui-install missing'
+fi
+
+if [ -n "$WM_PID" ]; then
+    kill -TERM "$WM_PID" 2>/dev/null
+    i=0
+    while kill -0 "$WM_PID" 2>/dev/null && [ $i -lt 20 ]; do
+        sleep 0.1; i=$((i+1))
+    done
+fi
+
+if [ -e "$TRIAL" ]; then
+    rm -f "$TRIAL"
+    log '[live] try-mode chosen (先试用，不安装)'
+    start_desktop
+    exit 0
+fi
+
+log '[live] installer ended without trial request'
+exit 0

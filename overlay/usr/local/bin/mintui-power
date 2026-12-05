@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-power —— 电池体检 + 三档电源策略（1.1 新增）
+
+笔记本最常问的两件事：电池还剩多少健康度、这机器现在费不费电。
+电池数据直接读 /sys/class/power_supply，策略交给 power-profiles-daemon
+（GNOME 自己那套也认这个接口），不另造一套。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def battery():
+    base = "/sys/class/power_supply"
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        p = os.path.join(base, name)
+        if U.read(p + "/type") != "Battery":
+            continue
+        def num(f):
+            v = U.read(os.path.join(p, f))
+            return int(v) if v.isdigit() else None
+        cap, full, design = num("capacity"), num("energy_full"), num("energy_full_design")
+        volt, cur = num("voltage_now"), num("current_now")
+        cycles = num("cycle_count")
+        health = (full / design * 100.0) if full and design else None
+        return {
+            "name": name, "capacity": cap, "status": U.read(p + "/status"),
+            "health": health, "cycles": cycles,
+            "power_w": (volt * cur / 1e12) if volt and cur else None,
+        }
+    return None
+
+
+def profiles():
+    if U.has("powerprofilesctl"):
+        rc, so, _ = U.run("powerprofilesctl get")
+        return [x.strip() for x in U.out("powerprofilesctl list | grep -oP '^\\s*\\K[a-z-]+(?=:)'").splitlines()], so.strip()
+    return [], ""
+
+
+def thermal():
+    temps = []
+    for z in sorted(os.listdir("/sys/class/thermal")) if os.path.isdir("/sys/class/thermal") else []:
+        if not z.startswith("thermal_zone"):
+            continue
+        v = U.read("/sys/class/thermal/%s/temp" % z)
+        t = U.read("/sys/class/thermal/%s/type" % z)
+        if v.lstrip("-").isdigit():
+            temps.append((t, int(v) / 1000.0))
+    return temps
+
+
+def render(log):
+    b = battery()
+    if b:
+        log("电池：%s  %s" % (b["name"], b["status"]))
+        log("  电量：%s%%" % b["capacity"])
+        if b["health"]:
+            log("  健康度：%.1f%%（满充 %s / 设计 %s）" % (
+                b["health"], U.read("/sys/class/power_supply/%s/energy_full" % b["name"]),
+                U.read("/sys/class/power_supply/%s/energy_full_design" % b["name"])))
+        if b["cycles"]:
+            log("  循环次数：%s" % b["cycles"])
+        if b["power_w"]:
+            log("  当前功耗：%.2f W" % b["power_w"])
+    else:
+        log("电池：无（台机或虚拟机）")
+
+    ps, cur = profiles()
+    log("电源策略：%s  （可用：%s）" % (cur or "未安装 power-profiles-daemon", "、".join(ps) or "无"))
+    for t, c in thermal():
+        log("温度 %-16s %.1f°C" % (t, c))
+
+
+def set_profile(p, log):
+    rc, so, se = U.run("powerprofilesctl set %s" % p, root=True)
+    log("切到 %s：%s" % (p, (so or se).strip() or "完成"))
+    render(log)
+
+
+def set_battery_charge_limit(pct, log):
+    # 部分机器支持充电上限，路径不统一，找到就写
+    hit = U.out("grep -l charge_control_end_threshold /sys/class/power_supply/*/charge_control_end_threshold 2>/dev/null")
+    if hit:
+        U.run("echo %d > %s" % (pct, hit.strip().splitlines()[0]), root=True)
+        log("充电上限设为 %d%%" % pct)
+    else:
+        log("这台机器不支持充电上限（无 charge_control_end_threshold）")
+
+
+def cli():
+    render(print)
+    if "--set" in sys.argv:
+        set_profile(sys.argv[sys.argv.index("--set") + 1], print)
+    if "--limit" in sys.argv:
+        set_battery_charge_limit(int(sys.argv[sys.argv.index("--limit") + 1]), print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 电源", height=520)
+    combo = app.combo(profiles()[0] or ["balanced"])
+    app.button("刷新", lambda: app.run_async(lambda: (app.clear(), render(app.log))))
+    app.button("应用策略", lambda: app.run_async(lambda: set_profile(combo.get_active_text() or "balanced", app.log)))
+    app.button("充电限 80%", lambda: app.run_async(lambda: set_battery_charge_limit(80, app.log)))
+    app.run_async(lambda: render(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

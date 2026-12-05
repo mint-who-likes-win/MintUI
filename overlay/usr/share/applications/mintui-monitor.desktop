@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 监视器
+Comment=CPU、内存、温度、网速、进程实时看
+Exec=mintui-monitor
+Icon=applications-system
+Terminal=false
+Categories=System;

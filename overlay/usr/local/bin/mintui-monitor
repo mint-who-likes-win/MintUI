@@ -1,0 +1,116 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-monitor —— 实时看机器状态（1.1 新增）
+
+老机器卡的时候最想知道“到底谁在吃 CPU”。这里每两秒刷一次：总 CPU 占用、
+内存/交换、负载、温度、网卡收发速率、磁盘占用，外加一个 top 5 进程列表。
+"""
+
+import os
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def cpu_sample():
+    try:
+        with open("/proc/stat") as f:
+            p = [int(x) for x in f.readline().split()[1:]]
+    except Exception:
+        return 0, 1
+    if len(p) < 4:
+        return 0, 1
+    idle, total = p[3] + (p[4] if len(p) > 4 else 0), sum(p)
+    return idle, max(total, 1)
+
+
+def net_sample():
+    data = {}
+    with open("/proc/net/dev") as f:
+        for line in f.readlines()[2:]:
+            name, rest = line.split(":")
+            fields = rest.split()
+            data[name.strip()] = (int(fields[0]), int(fields[8]))
+    return data
+
+
+def top_procs(n=5):
+    rc, so, _ = U.run("ps -eo pid,comm,%cpu,%mem --sort=-%cpu | head -%d" % (n + 1))
+    return so
+
+
+def render(prev):
+    idle0, tot0 = prev.get("cpu", cpu_sample())
+    idle1, tot1 = cpu_sample()
+    dt = max(1, tot1 - tot0)
+    usage = 100.0 * (1 - (idle1 - idle0) / dt)
+
+    mem = {}
+    for line in open("/proc/meminfo"):
+        k, v = line.split(":")[0], line.split()[1]
+        mem[k] = int(v) // 1024
+    used = mem["MemTotal"] - mem["MemAvailable"]
+    swap_total = mem.get("SwapTotal", 0)
+    swap_used = swap_total - mem.get("SwapFree", 0)
+
+    net0 = prev.get("net", net_sample())
+    net1 = net_sample()
+    rx = sum(v[0] for v in net1.values()) - sum(v[0] for v in net0.values())
+    tx = sum(v[1] for v in net1.values()) - sum(v[1] for v in net0.values())
+    prev["net"] = net1
+    prev["cpu"] = (idle1, tot1)
+
+    temps = []
+    for z in sorted(os.listdir("/sys/class/thermal")):
+        if z.startswith("thermal_zone"):
+            v = U.read("/sys/class/thermal/%s/temp" % z)
+            if v.lstrip("-").isdigit():
+                temps.append(int(v) / 1000.0)
+    rc, df, _ = U.run("df -h / | tail -1")
+    load = os.getloadavg()
+
+    lines = [
+        "CPU  %5.1f%%   （%d 线程，负载 %.2f %.2f %.2f）" % (usage, os.cpu_count() or 1, *load),
+        "内存 %5d / %d MiB   交换 %d / %d MiB" % (used, mem["MemTotal"], swap_used, swap_total),
+        "温度 %s  磁盘 %s" % ("%.1f°C" % max(temps) if temps else "无传感器", df.strip().split()[-2] if df.strip() else "-"),
+        "网络 ↓ %.0f KB/s  ↑ %.0f KB/s" % (rx / 2 / 1024, tx / 2 / 1024),
+        "",
+        top_procs(),
+    ]
+    return "\n".join(lines)
+
+
+def bar(pct, width=28):
+    n = int(pct / 100.0 * width)
+    return "#" * n + "." * (width - n)
+
+
+def cli():
+    prev = {}
+    for _ in range(3):
+        print(render(prev))
+        print("-" * 60)
+        time.sleep(2)
+    return 0
+
+
+def gui():
+    from gi.repository import GLib
+    app = U.App("MintUI 监视器", height=640)
+    prev = {}
+
+    def tick():
+        text = render(prev)
+        app.buf.set_text(text)
+        return True
+
+    app.button("暂停/继续", lambda: None)
+    GLib.timeout_add(2000, lambda: (tick() and True))
+    tick()
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

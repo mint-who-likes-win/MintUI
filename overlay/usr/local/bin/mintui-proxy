@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-proxy —— 系统代理一处改完（1.1 新增）
+
+国内用 Linux 常卡在“apt 不走代理 / 浏览器走了代理但 apt 没有”。
+这里把三处一起改：系统环境变量、GNOME 网络代理、apt 专用代理，并给一个立刻验证。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+APT_CONF = "/etc/apt/apt.conf.d/95mintui-proxy"
+PROFILE = "/etc/profile.d/mintui-proxy.sh"
+
+
+def parse(url):
+    url = url.strip()
+    if not url:
+        return None
+    if "://" not in url:
+        url = "http://" + url
+    scheme, rest = url.split("://", 1)
+    hostport = rest.split("/")[0]
+    host, _, port = hostport.partition(":")
+    return scheme, host, port or ("1080" if scheme.startswith("socks") else "8080")
+
+
+def apply(url, log):
+    p = parse(url)
+    if not p:
+        log("代理地址为空")
+        return
+    scheme, host, port = p
+    if scheme.startswith("socks"):
+        env = "socks5://%s:%s" % (host, port)
+        apt = "socks5h://%s:%s" % (host, port)
+        gnome_mode, gnome_socks = "manual", "%s:%s" % (host, port)
+    else:
+        env = "http://%s:%s" % (host, port)
+        apt = env
+        gnome_mode, gnome_socks = "manual", ""
+
+    body = ("export http_proxy=%s\nexport https_proxy=%s\nexport ftp_proxy=%s\n"
+            "export HTTP_PROXY=$http_proxy HTTPS_PROXY=$https_proxy\n"
+            "export no_proxy=localhost,127.0.0.1,::1,.local\n") % (env, env, env)
+    tmp = "/tmp/mintui-proxy.sh"
+    open(tmp, "w").write(body)
+    U.run("install -m 644 %s %s" % (tmp, PROFILE), root=True)
+
+    apt_body = ('Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' % (apt, apt))
+    tmp2 = "/tmp/95mintui-proxy"
+    open(tmp2, "w").write(apt_body)
+    U.run("install -m 644 %s %s" % (tmp2, APT_CONF), root=True)
+
+    U.run("gsettings set org.gnome.system.proxy mode '%s'" % gnome_mode)
+    U.run("gsettings set org.gnome.system.proxy.http host '%s'" % host)
+    U.run("gsettings set org.gnome.system.proxy.http port %s" % port)
+    U.run("gsettings set org.gnome.system.proxy.https host '%s'" % host)
+    U.run("gsettings set org.gnome.system.proxy.https port %s" % port)
+    log("已设置：环境变量、apt、GNOME 三处都指向 %s:%s（%s）" % (host, port, scheme))
+    log("新开的终端才生效；apt 立刻生效")
+
+
+def clear(log):
+    for f in (PROFILE, APT_CONF):
+        U.run("rm -f %s" % f, root=True)
+    U.run("gsettings set org.gnome.system.proxy mode 'none'")
+    log("已清掉所有代理设置")
+
+
+def test(log):
+    rc, so, se = U.run("curl -sS -o /dev/null -w 'HTTP %{http_code}，用时 %{time_total}s' -m 12 https://deb.debian.org/debian/dists/trixie/Release", timeout=20)
+    log("测试 deb.debian.org：%s %s" % (so.strip(), se.strip()[:80]))
+    rc, so, se = U.run("apt-get update -o Acquire::Retries=0 2>&1 | tail -3", timeout=120, root=True)
+    log("apt update：\n" + (so or se).strip()[-600:])
+
+
+def cli():
+    if "--set" in sys.argv:
+        apply(sys.argv[sys.argv.index("--set") + 1], print)
+    if "--clear" in sys.argv:
+        clear(print)
+    if "--test" in sys.argv or not any(x in sys.argv for x in ("--set", "--clear")):
+        test(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 代理", height=520)
+    e = app.entry("http://127.0.0.1:8080")
+    app.button("应用", lambda: app.run_async(lambda: apply(e.get_text(), app.log)))
+    app.button("清除", lambda: app.run_async(lambda: clear(app.log)))
+    app.button("测试", lambda: app.run_async(lambda: test(app.log)))
+    app.log("支持 http://host:port 与 socks5://host:port；会同时写入环境变量、apt 和 GNOME 设置。")
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

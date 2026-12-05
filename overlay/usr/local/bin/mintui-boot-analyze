@@ -1,0 +1,64 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-boot-analyze —— 开机为什么慢（1.1 新增）
+
+开机慢九成是某个服务在等网络或者等硬件超时。这里给出总耗时、
+最拖后腿的十个单元、关键链路，并标出那些“常见冤家”（NetworkManager-wait-online、
+ModemManager、systemd-udev-settle 之类）。
+"""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+SUSPECTS = {
+    "NetworkManager-wait-online.service": "在等网络就绪，台式机可以禁用",
+    "ModemManager.service": "没有蜂窝模块就可以关",
+    "systemd-udev-settle.service": "老式等待硬件，通常可关",
+    "bluetooth.service": "没有蓝牙设备可以关",
+    "apt-daily.service": "开机就跑 apt 索引，建议改成定时",
+    "fwupd.service": "固件检查，装完再开",
+    "snapd.service": "本系统不用 snap",
+}
+
+
+def analyze(log):
+    rc, so, _ = U.run("systemd-analyze 2>&1")
+    log(so.strip() or "systemd-analyze 不可用")
+    rc, so, _ = U.run("systemd-analyze blame --no-pager 2>/dev/null | head -12")
+    log("\n最慢的启动单元：")
+    for line in so.splitlines():
+        log("  " + line)
+        for k, tip in SUSPECTS.items():
+            if k in line:
+                log("      ↑ %s" % tip)
+    rc, so, _ = U.run("systemd-analyze critical-chain --no-pager 2>/dev/null | head -14")
+    log("\n关键链路：\n" + (so or "无"))
+    rc, so, _ = U.run("systemctl --failed --no-legend --no-pager")
+    if so.strip():
+        log("\n失败单元：\n" + so)
+
+
+def disable(unit, log):
+    log(U.run("systemctl disable --now %s" % unit, root=True)[1] or ("已禁用 " + unit))
+
+
+def cli():
+    analyze(print)
+    if "--disable" in sys.argv:
+        disable(sys.argv[sys.argv.index("--disable") + 1], print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 开机分析")
+    app.button("重新分析", lambda: app.run_async(lambda: (app.clear(), analyze(app.log))))
+    app.button("关掉 wait-online", lambda: app.run_async(lambda: disable("NetworkManager-wait-online.service", app.log)))
+    app.button("关掉 ModemManager", lambda: app.run_async(lambda: disable("ModemManager.service", app.log)))
+    app.run_async(lambda: analyze(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

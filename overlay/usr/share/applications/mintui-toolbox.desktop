@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 工具箱
+Comment=1.1 全部自研工具入口
+Exec=mintui-toolbox
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mint-toolbox.png
+Terminal=false
+Categories=System;Utility;

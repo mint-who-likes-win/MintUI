@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 开机分析
+Comment=开机慢在哪，常见元凶一键关
+Exec=mintui-boot-analyze
+Icon=applications-system
+Terminal=false
+Categories=System;

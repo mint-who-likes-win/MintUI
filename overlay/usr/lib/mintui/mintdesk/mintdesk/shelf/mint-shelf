@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+# Mint Shelf —— MintUI 自研桌面壳（实验性）
+# 纯 GTK3 + cairo，零 GL 依赖。顶栏 / 开始菜单 / Dock / 电源菜单 / 状态区。
+# 用法：
+#   mint-shelf            真桌面：Wayland 走 gtk-layer-shell，X11 走 DOCK 窗口
+#   mint-shelf --preview  单窗口预览（给「桌面（演示）」图标用）
+import os
+import subprocess
+import sys
+import time
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+import cairo  # noqa: E402
+
+APP_ID = "mintui-shelf"
+BAR_H = 34
+DOCK_H = 64
+CSS = b"""
+* { font-family: "Noto Sans CJK SC", "Source Han Sans SC", "DejaVu Sans", sans-serif; }
+.bar { background: #16241d; color: #d8f5df; }
+.dock { background: #16241d; }
+.pill { background: transparent; color: #d8f5df; border: none; padding: 2px 8px; border-radius: 6px; }
+.pill:hover { background: #26402f; }
+.start { background: #4fd18b; color: #0b1a12; font-weight: bold; border-radius: 7px; padding: 2px 12px; }
+.popup { background: #101c16; color: #d8f5df; border: 1px solid #2c4736; border-radius: 10px; }
+.popup entry { background: #0b1410; color: #d8f5df; border: 1px solid #2c4736; border-radius: 8px; }
+.row { padding: 8px 10px; border-radius: 8px; }
+.row:hover { background: #1e3327; }
+.hint { color: #7fa68c; font-size: 11px; }
+.clock { font-weight: bold; }
+"""
+
+
+def sh(cmd, timeout=6):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                              timeout=timeout).stdout.strip()
+    except Exception:
+        return ""
+
+
+def css_load():
+    p = Gtk.CssProvider()
+    p.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
+def is_wayland():
+    d = Gdk.Display.get_default()
+    return d is not None and "Wayland" in type(d).__name__
+
+
+def layer(win, kind="top", anchors=("top", "left", "right"), exclusive=None,
+          namespace="mintui-shelf", height=None, width=None, margins=None,
+          full_width=False):
+    """Wayland: layer 表面；X11: DOCK 窗口。"""
+    win.set_decorated(False)
+    win.set_resizable(False)
+    win.set_skip_taskbar_hint(True)
+    win.set_skip_pager_hint(True)
+    try:
+        screen = Gdk.Screen.get_default()
+        visual = screen.get_rgba_visual()
+        if visual and screen.is_composited():
+            win.set_visual(visual)
+        win.set_app_paintable(True)
+    except Exception:
+        pass
+    sw = Gdk.Screen.get_default().get_width()
+    if full_width:
+        win.set_size_request(sw, height or -1)
+    elif height or width:
+        win.set_size_request(width or -1, height or -1)
+    if not is_wayland():
+        win.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        win.set_keep_above(True)
+        return "x11"
+    try:
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell as L
+    except Exception:
+        win.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        win.set_keep_above(True)
+        return "fallback"
+    L.init_for_window(win)
+    L.set_namespace(win, namespace)
+    L.set_layer(win, getattr(L.Layer, kind.upper(), L.Layer.TOP))
+    edges = {"top": L.Edge.TOP, "bottom": L.Edge.BOTTOM, "left": L.Edge.LEFT, "right": L.Edge.RIGHT}
+    for a in anchors:
+        L.set_anchor(win, edges[a], True)
+    if exclusive is not None:
+        L.set_exclusive_zone(win, exclusive)
+    for k, v in (margins or {}).items():
+        if k in edges:
+            L.set_margin(win, edges[k], int(v))
+    return "wayland"
+
+
+def apps():
+    out = []
+    for d in ("/usr/share/applications", "/usr/local/share/applications",
+              os.path.expanduser("~/.local/share/applications")):
+        if not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            if not f.endswith(".desktop"):
+                continue
+            p = os.path.join(d, f)
+            try:
+                info = Gio.DesktopAppInfo.new_from_filename(p)
+            except Exception:
+                continue
+            if info is None or not info.get_commandline():
+                continue
+            if info.get_nodisplay() or info.get_is_hidden():
+                continue
+            out.append(info)
+    seen, uniq = set(), []
+    for a in out:
+        k = a.get_name()
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(a)
+    return uniq
+
+
+def launch(info):
+    try:
+        info.launch([], None)
+        return True
+    except Exception as e:
+        print("launch failed:", e, file=sys.stderr)
+        return False
+
+
+def icon_image(info, size=28):
+    gicon = info.get_icon()
+    img = Gtk.Image()
+    ok = False
+    if gicon is not None:
+        try:
+            th = Gtk.IconTheme.get_default()
+            names = gicon.get_names() if hasattr(gicon, "get_names") else []
+            ok = bool(names) and any(th.has_icon(n) for n in names)
+        except Exception:
+            ok = True
+    GENERIC = {"applications-utilities", "application-x-executable",
+               "applications-system", "applications-other", "applications-engineering"}
+    try:
+        if any(n in GENERIC for n in (gicon.get_names() if gicon and hasattr(gicon, "get_names") else [])):
+            ok = False
+    except Exception:
+        pass
+    if ok and gicon is not None:
+        img.set_from_gicon(gicon, Gtk.IconSize.DND)
+        img.set_pixel_size(size)
+    else:
+        name = "mintui" if Gtk.IconTheme.get_default().has_icon("mintui") else "application-x-executable"
+        img.set_from_icon_name(name, Gtk.IconSize.DND)
+        img.set_pixel_size(size)
+    return img
+
+
+def status_text():
+    """只读 /sys，绝不阻塞 UI 线程。"""
+    bits = []
+    try:
+        for nic in os.listdir("/sys/class/net"):
+            if nic == "lo":
+                continue
+            if os.path.isdir("/sys/class/net/%s/wireless" % nic):
+                st = open("/sys/class/net/%s/operstate" % nic).read().strip()
+                bits.append("Wi-Fi" if st == "up" else "Wi-Fi 关")
+                break
+    except Exception:
+        pass
+    try:
+        for bat in os.listdir("/sys/class/power_supply"):
+            if bat.startswith("BAT"):
+                bits.append(open("/sys/class/power_supply/%s/capacity" % bat).read().strip() + "%")
+                break
+    except Exception:
+        pass
+    return "  ".join(bits) or "本机"
+
+
+class Menu(Gtk.Window):
+    """开始菜单：搜索 + 应用列表。"""
+
+    def __init__(self, on_close=None):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.on_close = on_close
+        self.infos = apps()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.get_style_context().add_class("popup")
+        box.set_border_width(8)
+        self.entry = Gtk.Entry()
+        self.entry.set_placeholder_text("搜索应用…")
+        self.entry.connect("changed", self.filter)
+        self.entry.connect("key-press-event", self.key)
+        box.pack_start(self.entry, False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_min_content_height(360)
+        self.list = Gtk.ListBox()
+        self.list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.list.connect("row-activated", self.activate)
+        sw.add(self.list)
+        box.pack_start(sw, True, True, 0)
+        foot = Gtk.Label(label="Mint Shelf · 实验性壳，功能还在做")
+        foot.get_style_context().add_class("hint")
+        box.pack_start(foot, False, False, 2)
+        self.add(box)
+        self.set_default_size(420, 460)
+        mode = layer(self, "overlay", ("top", "left"), width=420, height=460,
+                     namespace="mintui-menu", margins={"top": BAR_H + 4, "left": 6})
+        self.mode = mode
+        if mode == "x11":
+            self.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
+            self.move(6, BAR_H + 4)
+        self.fill("")
+        self.show_all()
+        self.present()
+        if self.mode != "wayland":
+            self.grab_focus_on_entry()
+
+    def grab_focus_on_entry(self):
+        GLib.timeout_add(80, lambda: (self.entry.grab_focus(), False)[1])
+
+    def fill(self, q):
+        for c in self.list.get_children():
+            self.list.remove(c)
+        q = q.strip().lower()
+        n = 0
+        for info in self.infos:
+            name = info.get_name() or ""
+            if q and q not in name.lower() and q not in (info.get_executable() or "").lower():
+                continue
+            row = Gtk.ListBoxRow()
+            h = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            h.set_border_width(2)
+            h.get_style_context().add_class("row")
+            h.pack_start(icon_image(info), False, False, 0)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            t = Gtk.Label(label=name, xalign=0)
+            t.set_ellipsize(Pango.EllipsizeMode.END)
+            v.pack_start(t, False, False, 0)
+            d = Gtk.Label(label=(info.get_description() or info.get_executable() or ""),
+                          xalign=0)
+            d.get_style_context().add_class("hint")
+            d.set_ellipsize(Pango.EllipsizeMode.END)
+            v.pack_start(d, False, False, 0)
+            h.pack_start(v, True, True, 0)
+            row.add(h)
+            row.info = info
+            self.list.add(row)
+            n += 1
+            if n >= 200:
+                break
+        self.list.show_all()
+
+    def filter(self, entry):
+        self.fill(entry.get_text())
+
+    def key(self, w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            self.close_menu()
+            return True
+        return False
+
+    def activate(self, lb, row):
+        launch(row.info)
+        self.close_menu()
+
+    def close_menu(self):
+        self.destroy()
+        if self.on_close:
+            self.on_close()
+
+
+class PowerMenu(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.get_style_context().add_class("popup")
+        box.set_border_width(8)
+        for label, cmd in (("锁屏", "mintdesk-lock || swaylock -f || xdg-screensaver lock"),
+                           ("注销", "loginctl terminate-session $XDG_SESSION_ID || pkill -TERM -u $USER mint-shelf"),
+                           ("重启", "systemctl reboot"),
+                           ("关机", "systemctl poweroff"),
+                           ("关闭菜单", "")):
+            b = Gtk.Button(label=label)
+            b.get_style_context().add_class("pill")
+            b.connect("clicked", self.run_cmd, cmd)
+            box.pack_start(b, False, False, 0)
+        self.add(box)
+        layer(self, "overlay", ("top", "right"), width=180, height=-1,
+              namespace="mintui-power", margins={"top": BAR_H + 4, "right": 6})
+        self.show_all()
+
+    def run_cmd(self, btn, cmd):
+        if cmd:
+            subprocess.Popen(["sh", "-c", cmd], start_new_session=True)
+        self.destroy()
+
+
+class Shelf:
+    def __init__(self):
+        self.menu = None
+        self.power = None
+        self.win_bar = None
+        self.win_dock = None
+        self.win_wall = None
+
+    # ---------------- 组件 ----------------
+    def clock_label(self):
+        self.clock = Gtk.Label()
+        self.clock.get_style_context().add_class("clock")
+        self.tick()
+        GLib.timeout_add_seconds(1, self.tick)
+        return self.clock
+
+    def tick(self):
+        try:
+            self.clock.set_text(time.strftime("%H:%M  %m-%d %a"))
+        except Exception:
+            return False
+        return True
+
+    def bar_widget(self):
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bar.get_style_context().add_class("bar")
+        bar.set_border_width(4)
+        start = Gtk.Button(label="薄荷")
+        start.get_style_context().add_class("start")
+        start.set_relief(Gtk.ReliefStyle.NONE)
+        start.connect("clicked", self.toggle_menu)
+        bar.pack_start(start, False, False, 0)
+        self.status_btn = Gtk.Button(label=status_text())
+        self.status_btn.get_style_context().add_class("pill")
+        self.status_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.status_btn.connect("clicked", self.on_status)
+        bar.pack_start(self.status_btn, False, False, 0)
+        spacer = Gtk.Box()
+        bar.pack_start(spacer, True, True, 0)
+        c = self.clock_label()
+        bar.pack_end(c, False, False, 6)
+        power = Gtk.Button(label="电源")
+        power.get_style_context().add_class("pill")
+        power.set_relief(Gtk.ReliefStyle.NONE)
+        power.connect("clicked", self.toggle_power)
+        bar.pack_end(power, False, False, 0)
+        GLib.timeout_add_seconds(5, self.refresh_status)
+        return bar
+
+    def refresh_status(self):
+        try:
+            self.status_btn.set_text(status_text())
+        except Exception:
+            return False
+        return True
+
+    def on_status(self, btn):
+        tgt = "/usr/local/bin/mintui-netfix"
+        if os.access(tgt, os.X_OK):
+            subprocess.Popen([tgt], start_new_session=True)
+        else:
+            subprocess.Popen(["nm-connection-editor"], start_new_session=True)
+
+    def dock_widget(self):
+        dock = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        dock.get_style_context().add_class("dock")
+        dock.set_border_width(6)
+        pinned = []
+        for nm in ("mintui-toolbox", "mintui-store", "mintui-musthave", "mintui-monitor",
+                   "gnome-terminal", "org.gnome.Nautilus", "gnome-control-center",
+                   "mintui-report", "mintui-doctor"):
+            for path in ("/usr/share/applications", "/usr/local/share/applications"):
+                f = os.path.join(path, nm + ".desktop")
+                if os.path.exists(f):
+                    try:
+                        pinned.append(Gio.DesktopAppInfo.new_from_filename(f))
+                    except Exception:
+                        pass
+                    break
+        if not pinned:
+            pinned = [a for a in apps() if a.get_executable()][:10]
+        for info in pinned[:12]:
+            b = Gtk.Button()
+            b.set_relief(Gtk.ReliefStyle.NONE)
+            b.get_style_context().add_class("pill")
+            b.set_tooltip_text(info.get_name())
+            b.add(icon_image(info, 34))
+            b.connect("clicked", lambda _b, i=info: launch(i))
+            dock.pack_start(b, False, False, 0)
+        return dock
+
+    def wallpaper_area(self, w, h):
+        da = Gtk.DrawingArea()
+        da.set_size_request(w, h)
+        da.connect("draw", self.draw_wall)
+        return da
+
+    def draw_wall(self, w, cr):
+        ww, hh = w.get_allocated_width(), w.get_allocated_height()
+        lg = cairo.LinearGradient(0, 0, 0, hh)
+        lg.add_color_stop_rgb(0, 0.06, 0.13, 0.09)
+        lg.add_color_stop_rgb(0.55, 0.09, 0.20, 0.14)
+        lg.add_color_stop_rgb(1, 0.04, 0.09, 0.06)
+        cr.set_source(lg)
+        cr.rectangle(0, 0, ww, hh)
+        cr.fill()
+        # 薄荷叶抽象图形
+        cr.set_source_rgba(0.31, 0.82, 0.55, 0.20)
+        cr.arc(ww * 0.72, hh * 0.42, min(ww, hh) * 0.22, 0, 6.283)
+        cr.fill()
+        cr.set_source_rgba(0.31, 0.82, 0.55, 0.10)
+        cr.arc(ww * 0.30, hh * 0.62, min(ww, hh) * 0.13, 0, 6.283)
+        cr.fill()
+        return False
+
+    # ---------------- 交互 ----------------
+    def toggle_menu(self, _btn=None):
+        if self.menu is not None:
+            self.menu.close_menu()
+            return
+        self.menu = Menu(on_close=lambda: setattr(self, "menu", None))
+
+    def toggle_power(self, _btn=None):
+        if self.power is not None:
+            self.power.destroy()
+            self.power = None
+            return
+        self.power = PowerMenu()
+
+    # ---------------- 真桌面 ----------------
+    def run_desktop(self):
+        mode = "wayland" if is_wayland() else "x11"
+        print("mint-shelf: mode=%s" % mode, file=sys.stderr)
+
+        if mode == "x11":
+            self.win_wall = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+            layer(self.win_wall, "background", ("top", "left", "right", "bottom"))
+            self.win_wall.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
+            self.win_wall.add(self.wallpaper_area(1280, 800))
+            self.win_wall.fullscreen()
+            self.win_wall.show_all()
+
+        self.win_bar = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        bar = self.bar_widget()
+        self.win_bar.add(bar)
+        lm = layer(self.win_bar, "top", ("top", "left", "right"), exclusive=BAR_H,
+                   height=BAR_H, namespace="mintui-bar", full_width=True)
+        self.win_bar.show_all()
+        if lm == "x11":
+            self.win_bar.move(0, 0)
+            GLib.timeout_add(300, lambda: (self.push_strut(self.win_bar, top=BAR_H), False)[1])
+
+        self.win_dock = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        self.win_dock.add(self.dock_widget())
+        self.win_dock.set_size_request(-1, DOCK_H)
+        lm2 = layer(self.win_dock, "bottom", ("bottom",), exclusive=DOCK_H,
+                    height=DOCK_H, namespace="mintui-dock")
+        self.win_dock.show_all()
+        if lm2 == "x11":
+            GLib.timeout_add(300, lambda: (self.place_dock(), False)[1])
+
+        self.win_bar.connect("destroy", Gtk.main_quit)
+        Gtk.main()
+
+    def place_dock(self):
+        try:
+            sw = Gdk.Screen.get_default().get_width()
+            sh = Gdk.Screen.get_default().get_height()
+            dw = self.win_dock.get_size()[0]
+            self.win_dock.move(max(0, (sw - dw) // 2), sh - DOCK_H)
+            self.push_strut(self.win_dock, bottom=DOCK_H)
+        except Exception:
+            pass
+
+    def push_strut(self, win, top=0, bottom=0):
+        try:
+            w, h = win.get_size()
+            data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            if top:
+                data[0], data[2], data[8], data[9] = 1, top, 0, max(w, 1)
+            if bottom:
+                data[1], data[3], data[10], data[11] = 3, bottom, 0, max(w, 1)
+            win.get_window().property_change(
+                Gdk.Atom.intern("_NET_WM_STRUT_PARTIAL", False),
+                Gdk.Atom.intern("CARDINAL", False), 32,
+                [d & 0xFFFFFFFF for d in data])
+        except Exception:
+            pass
+
+    # ---------------- 预览 ----------------
+    def run_preview(self):
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        win.set_title("MintUI 桌面壳（预览）")
+        win.set_default_size(1100, 660)
+        ov = Gtk.Overlay()
+        ov.add(self.wallpaper_area(1100, 660))
+        fx = Gtk.Fixed()
+        bar = self.bar_widget()
+        bar.set_size_request(1100, BAR_H)
+        fx.put(bar, 0, 0)
+        dock = self.dock_widget()
+        fx.put(dock, 250, 560)
+        hint = Gtk.Label(label="Mint Shelf 预览窗口 · 真桌面请用会话「Mint Shelf」登录")
+        hint.get_style_context().add_class("hint")
+        fx.put(hint, 12, 610)
+        ov.add_overlay(fx)
+        win.add(ov)
+        win.connect("destroy", Gtk.main_quit)
+        win.show_all()
+        Gtk.main()
+
+
+def main():
+    css_load()
+    shelf = Shelf()
+    if "--preview" in sys.argv:
+        shelf.run_preview()
+    else:
+        shelf.run_desktop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

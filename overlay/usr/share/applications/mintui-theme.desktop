@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 外观
+Comment=明暗、强调色、动画、壁纸
+Exec=mintui-theme
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mintui.png
+Terminal=false
+Categories=Settings;

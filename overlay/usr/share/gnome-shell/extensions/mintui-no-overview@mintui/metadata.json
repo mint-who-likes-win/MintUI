@@ -1,0 +1,10 @@
+{
+  "uuid": "mintui-no-overview@mintui",
+  "name": "MintUI No Overview",
+  "description": "登录后直接进入桌面，不展开工作区概览。",
+  "shell-version": [
+    "43",
+    "44"
+  ],
+  "version": 2
+}

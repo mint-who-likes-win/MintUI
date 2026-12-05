@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 离线搬运
+Comment=有网机器下包，无网机器装
+Exec=mintui-offline
+Icon=applications-system
+Terminal=false
+Categories=System;

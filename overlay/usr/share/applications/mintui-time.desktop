@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 时间
+Comment=时区与自动校时
+Exec=mintui-time
+Icon=applications-system
+Terminal=false
+Categories=Settings;

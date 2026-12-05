@@ -1,0 +1,80 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-display —— 分辨率、缩放、夜灯（1.1 新增）
+
+X11 走 xrandr，Wayland 走 wlr-randr（Mint Shelf 是 labwc，正好用后者）。
+两条路都给，哪条在当前会话里能用就用哪条，不假装一套通吃。
+"""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def session():
+    return U.read("/proc/self/environ").split("XDG_SESSION_TYPE=")[-1].split("\0")[0] if "XDG_SESSION_TYPE=" in U.read("/proc/self/environ") else U.out("loginctl show-session $(loginctl | awk '/seat/{print $1}' | head -1) -p Type --value")
+
+
+def outputs(log):
+    if U.has("xrandr") and U.out("xrandr --query"):
+        rc, so, _ = U.run("xrandr --query")
+        log(so)
+        return "x11"
+    if U.has("wlr-randr"):
+        rc, so, _ = U.run("wlr-randr")
+        log(so or "读不到")
+        return "wayland"
+    log("既没有 xrandr 也没有 wlr-randr")
+    return ""
+
+
+def set_mode(out, mode, log):
+    if U.has("xrandr") and U.out("xrandr --query"):
+        rc, so, se = U.run("xrandr --output %s --mode %s" % (out, mode))
+        log((so or se).strip() or "已切到 %s %s" % (out, mode))
+    else:
+        rc, so, se = U.run("wlr-randr --output %s --mode %s" % (out, mode))
+        log((so or se).strip() or "已切到 %s %s" % (out, mode))
+
+
+def scale(out, s, log):
+    if U.has("wlr-randr"):
+        rc, so, se = U.run("wlr-randr --output %s --scale %s" % (out, s))
+        log((so or se).strip() or "缩放 %s = %s" % (out, s))
+
+
+def night(on, log):
+    val = "2700" if on else "6500"
+    U.run("gsettings set org.gnome.desktop.interface color-scheme default")
+    rc, so, se = U.run("gsettings set org.gnome.settings-daemon.plugins.color night-light-temperature %s" % val)
+    log("夜灯色温设为 %sK（%s）" % (val, "开" if on else "关"))
+
+
+def cli():
+    t = outputs(print)
+    log = print
+    if "--mode" in sys.argv:
+        i = sys.argv.index("--mode")
+        set_mode(sys.argv[i + 1], sys.argv[i + 2], log)
+    if "--night" in sys.argv:
+        night(True, log)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 显示", height=560)
+    out = app.entry("")
+    mode = app.entry("")
+    app.button("列出输出", lambda: app.run_async(lambda: (app.clear(), outputs(app.log))))
+    app.button("切分辨率", lambda: app.run_async(lambda: set_mode(out.get_text(), mode.get_text(), app.log)))
+    sc = app.combo(["1", "1.25", "1.5", "2"])
+    app.button("设缩放", lambda: app.run_async(lambda: scale(out.get_text(), sc.get_active_text(), app.log)))
+    app.button("夜灯开", lambda: app.run_async(lambda: night(True, app.log)))
+    app.button("夜灯关", lambda: app.run_async(lambda: night(False, app.log)))
+    app.run_async(lambda: outputs(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

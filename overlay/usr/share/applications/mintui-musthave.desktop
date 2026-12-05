@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 装机必备
+Comment=中文环境、浏览器、办公、解码、压缩、下载、截图，按组一键装
+Exec=mintui-musthave
+Icon=applications-system
+Terminal=false
+Categories=System;Utility;

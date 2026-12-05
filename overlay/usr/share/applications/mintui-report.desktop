@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 求助报告
+Comment=一键生成已脱敏的系统报告
+Exec=mintui-report
+Icon=applications-system
+Terminal=false
+Categories=System;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 显示
+Comment=分辨率、缩放、夜灯
+Exec=mintui-display
+Icon=applications-system
+Terminal=false
+Categories=Settings;

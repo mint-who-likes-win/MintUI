@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI AppImage
+Comment=把 AppImage 装进应用菜单
+Exec=mintui-appimage
+Icon=applications-system
+Terminal=false
+Categories=Utility;

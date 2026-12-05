@@ -85,91 +85,37 @@ stage {
   color: #8B9A92;
 }
 
-/* 快速设置面板（GNOME 43 用 class 选择器，没有 #quickSettings 这个 id） */
-.popup-menu-content {
-  background-color: #FFFFFF;
-  border-radius: 14px;
-  padding: 0.8em;
-}
-.quick-settings {
+/* 快速设置面板 */
+#quickSettings {
   background-color: #F7FAF8;
   border-radius: 16px;
-  padding: 0.6em;
 }
 .quick-toggle {
   background-color: #FFFFFF;
-  border: 1px solid #DCE6E0;
   border-radius: 12px;
-  color: #1E2A24;
-  padding: 0.45em 0.9em;
   transition-duration: 200ms;
-}
-.quick-toggle:hover {
-  background-color: #EDF6F1;
-  border-color: #BFDCCD;
 }
 .quick-toggle:checked {
   background-color: #2F9E7E;
-  border-color: #2F9E7E;
   color: #FFFFFF;
 }
-.quick-toggle:checked:hover {
-  background-color: #37B18E;
+
+/* 开关与滑块 */
+.toggle-switch {
+  width: 64px;
+  height: 26px;
+  border-radius: 13px;
+  background-color: #E4EFE9;
+  transition-duration: 220ms;
 }
-.quick-toggle:insensitive {
-  background-color: #F1F5F3;
-  color: #8B9A92;
-}
-.quick-toggle-label {
-  font-weight: bold;
-}
-.quick-menu-toggle {
-  background-color: transparent;
-  border: none;
-}
-.quick-toggle-arrow {
-  color: #2F9E7E;
-  icon-size: 12px;
-}
-.quick-toggle-menu {
-  background-color: #FFFFFF;
-  border: 1px solid #DCE6E0;
-  border-radius: 12px;
-}
-.quick-toggle-menu-container {
-  background-color: #FFFFFF;
-  border-radius: 12px;
-  padding: 0.4em;
-}
-.icon-button {
-  background-color: transparent;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  color: #1E2A24;
-  padding: 0.4em;
-  transition-duration: 160ms;
-}
-.icon-button:hover {
-  background-color: rgba(47, 158, 126, 0.18);
-  border-color: rgba(47, 158, 126, 0.35);
-}
-.icon-button:checked,
-.icon-button:active {
+.toggle-switch:checked {
   background-color: #2F9E7E;
-  color: #FFFFFF;
-}
-.quick-slider {
-  padding: 0.4em 0.6em;
 }
 .slider {
-  -slider-height: 6px;
-  -slider-background-color: #E4EFE9;
-  -slider-border-color: #E4EFE9;
-  -slider-active-background-color: #2F9E7E;
-  -slider-active-border-color: #2F9E7E;
-  -slider-border-width: 1px;
-  -slider-handle-radius: 8px;
-  -slider-handle-border-color: #2F9E7E;
+  height: 6px;
+  border-radius: 3px;
+  -slider-background-color: #2F9E7E;
+  -slider-border-color: #2F9E7E;
 }
 
 /* 通知 */
@@ -180,19 +126,8 @@ stage {
   padding: 1em;
   transition-duration: 260ms;
 }
-.notification-banner .message-title {
-  color: #1F2430;
-  font-weight: bold;
-}
-.notification-banner .message-body {
-  color: #566A60;
-}
 .notification-banner .notification-button {
   color: #2F9E7E;
-  background-color: #E6F5EE;
-  border: none;
-  border-radius: 8px;
-  padding: 0.28em 0.9em;
   font-weight: bold;
 }
 
@@ -221,155 +156,3 @@ stage {
 .workspace-thumbnail { transition-duration: 200ms; }
 .quick-settings { transition-duration: 220ms; }
 #panel .panel-button { transition-duration: 180ms; }
-
-/* ================= MintUI 1.0 Pro —— 更深的 Shell 皮肤 ================= */
-/* 应用网格：圆角卡片 + 薄荷高亮 */
-.app-well-app .overview-icon {
-  border-radius: 16px;
-  transition-duration: 180ms;
-}
-.app-well-app:hover .overview-icon,
-.app-well-app:focus .overview-icon,
-.app-well-app:selected .overview-icon {
-  background-color: rgba(47, 158, 126, 0.20);
-  border-radius: 16px;
-}
-.app-folder-dialog {
-  background-color: #F7FAF8;
-  border: 1px solid #DCE6E0;
-  border-radius: 24px;
-}
-.app-folder-dialog .folder-name-container .folder-name-entry {
-  border-radius: 10px;
-}
-.app-folder-icon { border-radius: 14px; }
-.page-indicator .page-indicator-icon { background-color: #2F9E7E; }
-.page-indicator:hover .page-indicator-icon { background-color: #37B18E; }
-
-/* 概览里的窗口标题与关闭按钮 */
-.window-caption {
-  background-color: #2F9E7E;
-  color: #FFFFFF;
-  border-radius: 12px;
-  padding: 0.28em 0.8em;
-  font-weight: bold;
-}
-.window-close {
-  background-color: #2F9E7E;
-  color: #FFFFFF;
-  border-radius: 999px;
-  box-shadow: 0 2px 8px rgba(15, 40, 30, 0.25);
-}
-.window-close:hover { background-color: #37B18E; }
-.window-close:active { background-color: #248268; }
-
-/* 工作区缩略图 */
-.workspace-thumbnail {
-  border-radius: 14px;
-  border: 1px solid rgba(47, 158, 126, 0.18);
-}
-.workspace-thumbnail-indicator {
-  border: 2px solid #2F9E7E;
-  border-radius: 14px;
-}
-
-/* OSD（音量、亮度、切换工作区） */
-.osd-window {
-  background-color: rgba(247, 250, 248, 0.97);
-  border: 1px solid #DCE6E0;
-  border-radius: 20px;
-  color: #1E2A24;
-  box-shadow: 0 8px 26px rgba(15, 40, 30, 0.18);
-}
-.osd-window .level { background-color: #E4EFE9; border-radius: 8px; }
-.osd-window .level-bar { background-color: #2F9E7E; border-radius: 8px; }
-
-/* 模态窗口 */
-.modal-dialog {
-  background-color: #FFFFFF;
-  border: 1px solid #DCE6E0;
-  border-radius: 20px;
-  box-shadow: 0 12px 40px rgba(15, 40, 30, 0.22);
-}
-.modal-dialog-linked-button {
-  border-radius: 14px;
-  padding: 0.6em 1.2em;
-  font-weight: bold;
-}
-.modal-dialog .modal-dialog-linked-button:last-child {
-  background-color: #2F9E7E;
-  color: #FFFFFF;
-}
-
-/* 开关与滑块 */
-.toggle-switch {
-  background-color: #DCE6E0;
-  border-radius: 999px;
-  transition-duration: 200ms;
-}
-.toggle-switch:checked { background-color: #2F9E7E; }
-.toggle-switch-us, .toggle-switch-intl { background-color: #DCE6E0; border-radius: 999px; }
-.toggle-switch-us:checked, .toggle-switch-intl:checked { background-color: #2F9E7E; }
-
-/* 滚动条 */
-StScrollBar StButton#vhandle,
-StScrollBar StButton#hhandle {
-  background-color: rgba(47, 158, 126, 0.35);
-  border-radius: 8px;
-}
-StScrollBar StButton#vhandle:hover,
-StScrollBar StButton#hhandle:hover {
-  background-color: rgba(47, 158, 126, 0.62);
-}
-
-/* 锁屏：大时钟 + 圆角输入 */
-#lockScreen #lockScreenTime,
-.unlock-dialog #lockScreenTime {
-  font-size: 84px;
-  font-weight: 700;
-  color: #FFFFFF;
-  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.35);
-}
-#lockScreen .clock-display,
-.unlock-dialog .clock-display {
-  font-size: 1.05em;
-  letter-spacing: 0.02em;
-}
-#lockScreen .unlock-entry .entry,
-.unlock-dialog .unlock-entry .entry {
-  border-radius: 12px;
-  padding: 0.5em 0.8em;
-}
-#lockScreen .login-list,
-.unlock-dialog .login-list { border-radius: 16px; }
-
-/* 顶栏时钟与日期菜单 */
-#panel .clock-display { font-weight: 700; }
-.datemenu-popover { border-radius: 18px; }
-.datemenu-calendar-column { border-radius: 14px; }
-.datemenu-today-button { border-radius: 12px; }
-.events-placeholder, .world-clocks-button { border-radius: 12px; }
-
-/* 消息列表 */
-.message-list { background-color: transparent; }
-.message {
-  background-color: #FFFFFF;
-  border: 1px solid #DCE6E0;
-  border-radius: 14px;
-}
-.message:hover { background-color: #F2F9F5; }
-.message-list-controls { border-radius: 12px; }
-
-/* 搜索 */
-.search-entry { border-radius: 999px; padding: 0.45em 1em; }
-.search-section-content { border-radius: 16px; }
-.list-search-result:hover .list-search-result-title,
-.list-search-result:focus .list-search-result-title {
-  color: #2F9E7E;
-}
-
-/* 通知横幅的出现/收起更柔和 */
-.notification-banner {
-  border-radius: 16px;
-  box-shadow: 0 8px 28px rgba(15, 40, 30, 0.16);
-}

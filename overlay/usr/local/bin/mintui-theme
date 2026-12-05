@@ -1,0 +1,85 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-theme —— 一键换外观（1.1 新增）
+
+薄荷绿是默认，但不该锁死。这里管四件事：明暗、强调色、动画开关、
+壁纸，全部走 gsettings，GNOME 和 Mint Shelf 共用同一套设置，不用重启会话。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+THEMES = [
+    ("薄荷绿（默认）", "MintUI-Mint", "MintUI-Mint-Dark"),
+    ("GNOME 原生", "Adwaita", "Adwaita-dark"),
+    ("高对比", "HighContrast", "HighContrast"),
+]
+ACCENTS = ["#2ec27e", "#3584e4", "#9141ac", "#e5a50a", "#e01b24"]
+WALLS = ["/usr/share/backgrounds/mintui/mint-bloom.png", "/usr/share/backgrounds/mintui/mint-light.png"]
+
+
+def gset(key, value, log):
+    rc, so, se = U.run("gsettings set %s '%s'" % (key, value))
+    if rc:
+        log("  ! %s 设置失败：%s" % (key, se.strip()[:80]))
+    return rc == 0
+
+
+def apply(theme_idx, dark, anim, accent, wall, log):
+    light, dark_name = THEMES[theme_idx][1], THEMES[theme_idx][2]
+    gset("org.gnome.desktop.interface.gtk-theme", dark_name if dark else light, log)
+    gset("org.gnome.desktop.interface.color-scheme", "prefer-dark" if dark else "default", log)
+    gset("org.gnome.desktop.interface.accent-color", accent, log)
+    gset("org.gnome.desktop.interface.enable-animations", "true" if anim else "false", log)
+    if os.path.exists(wall):
+        gset("org.gnome.desktop.background.picture-uri", "file://" + wall, log)
+        gset("org.gnome.desktop.screensaver.picture-uri", "file://" + wall, log)
+    # Mint Shelf 的配色跟着走
+    os.makedirs(os.path.expanduser("~/.config/mintdesk"), exist_ok=True)
+    open(os.path.expanduser("~/.config/mintdesk/theme.conf"), "w").write(
+        "dark=%d\naccent=%s\nanim=%d\n" % (1 if dark else 0, accent, 1 if anim else 0))
+    log("外观已切换：%s / %s / 动画 %s" % (THEMES[theme_idx][0], "深色" if dark else "浅色", "开" if anim else "关"))
+
+
+def current(log):
+    log("主题：%s" % U.out("gsettings get org.gnome.desktop.interface gtk-theme"))
+    log("配色：%s" % U.out("gsettings get org.gnome.desktop.interface color-scheme"))
+    log("强调色：%s" % U.out("gsettings get org.gnome.desktop.interface accent-color"))
+    log("动画：%s" % U.out("gsettings get org.gnome.desktop.interface enable-animations"))
+
+
+def cli():
+    cur = U.out("gsettings get org.gnome.desktop.interface gtk-theme")
+    dark = "Dark" in cur or "dark" in cur
+    anim = U.out("gsettings get org.gnome.desktop.interface enable-animations") == "true"
+    accent = U.out("gsettings get org.gnome.desktop.interface accent-color").strip("'") or ACCENTS[0]
+    idx = 0
+    if "--dark" in sys.argv:
+        dark = True
+    if "--light" in sys.argv:
+        dark = False
+    if "--no-anim" in sys.argv:
+        anim = False
+    apply(idx, dark, anim, accent, WALLS[0], print)
+    current(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 外观", height=520)
+    t = app.combo([x[0] for x in THEMES])
+    dark = app.check("深色", True)
+    anim = app.check("动画", True)
+    a = app.combo(ACCENTS)
+    app.button("应用", lambda: app.run_async(lambda: apply(
+        t.get_active(), dark.get_active(), anim.get_active(), a.get_active_text(), WALLS[0], app.log)))
+    app.button("查当前", lambda: app.run_async(lambda: (app.clear(), current(app.log))))
+    app.run_async(lambda: current(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

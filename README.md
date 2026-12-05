@@ -1,6 +1,23 @@
-# MintUI 1.0 Pro（DEV · Start）
+# MintUI 1.1 Pro（Bloom）
 
 MintUI 是一个**基于 Debian 12 的定制 Linux 发行版**。
+
+| 版本 | 状态 | 说明 |
+| --- | --- | --- |
+| **1.1 Pro（Bloom）** | 当前 / 最新 | 底座 Debian 12 + GNOME 43，安装器、组件、GRUB 主题、桌面默认值全部修过一轮 |
+| 1.0 Pro（Start，DEV） | 老版本 | 首版发布，已被 1.1 取代，见 `v1.0-pro-final` 发行版 |
+
+1.1 相对 1.0 的实质变化（都在本仓源码里，不是只有镜像）：
+
+- `mint` 入口改为 `/usr/lib/mintui/bin/mint`，包装器先试它再回退，修掉 `exec: not found`
+- 安装器本地仓库候选加 `/opt/mintui-repo`，开发工具链 / 中文输入法 / 多媒体三组组件能装上了
+- 装完不再被 `05_debian_theme` 盖掉，GRUB 走薄荷光弧主题，菜单含系统恢复模式项
+- 磁盘预检 `MIN_DISK_GB` 由 8 提到 16（未压缩根文件系统约 12G）
+- 桌面默认值写全：主题、图标、字体、窗口按钮、24h 时钟（含秒与星期）、触摸板、四个工作区
+- `mintui-no-overview` 扩展改成 GNOME 43 认的 ESM 写法，此前是 GNOME 40 前的老式 `init()`
+- 工具集扩到 62 个命令、40 个桌面入口
+
+ISO 不在仓库里，放发行版页：<https://gitee.com/mintmiao-who-loves-playing-win/MintUI/releases>
 
 这个仓库放的不是整套系统，而是我在 Debian 之上加的那一层——安装器、
 包管理器、图形救援台、开机看门狗、桌面主题，以及配套的构建脚本。

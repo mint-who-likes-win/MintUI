@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-snapshot-gui —— 给 mintui-snapshot 配个窗口（1.1 新增）
+
+命令行版已经能用，但“动系统前留一手”这种事不该让人背命令。
+列表点一下就还原，还原前会自动再建一个 auto 点，手滑也能退回去。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+SNAP = "/usr/local/bin/mintui-snapshot"
+
+
+def listing(log):
+    rc, so, se = U.run("%s list 2>&1" % SNAP)
+    log(so.strip() or se.strip() or "还没有还原点")
+
+
+def create(tag, log):
+    rc, so, se = U.run("%s create '%s' 2>&1" % (SNAP, tag or "manual"), timeout=600, root=True)
+    log((so or se).strip()[-1500:])
+
+
+def restore(idx, log):
+    rc, so, se = U.run("%s restore %s 2>&1" % (SNAP, idx), timeout=900, root=True)
+    log((so or se).strip()[-2000:])
+
+
+def prune(n, log):
+    rc, so, se = U.run("%s prune %s 2>&1" % (SNAP, n), timeout=300, root=True)
+    log((so or se).strip()[-800:])
+
+
+def cli():
+    if len(sys.argv) > 1:
+        rc, so, se = U.run("%s %s" % (SNAP, " ".join(sys.argv[1:]), ), timeout=900, root=True)
+        print(so or se)
+        return rc
+    listing(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 还原点", height=560)
+    tag = app.entry("before-change")
+    app.button("现在建一个", lambda: app.run_async(lambda: (create(tag.get_text(), app.log), listing(app.log)))
+               )
+    idx = app.combo(["1", "2", "3", "4", "5"])
+    app.button("还原到第几个", lambda: app.run_async(lambda: (
+        app.log("还原前先建 auto 点…"), create("auto", app.log), restore(idx.get_active_text(), app.log)))
+    )
+    app.button("只留 5 个", lambda: app.run_async(lambda: (prune(5, app.log), listing(app.log)))
+               )
+    app.run_async(lambda: listing(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

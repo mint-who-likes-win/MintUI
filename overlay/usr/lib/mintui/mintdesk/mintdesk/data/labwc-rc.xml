@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<!-- MintUI Desk 的 labwc 全局配置：只放窗口管理策略与键位，外观交给主题与自研壳 -->
+<labwc_config>
+  <core>
+    <gap>0</gap>
+    <adaptiveSync>no</adaptiveSync>
+    <primarySelection>true</primarySelection>
+    <ipc>true</ipc>
+    <windowSwitcher show="yes" preview="no" outlines="yes"/>
+  </core>
+  <theme>
+    <name>MintUI-Dark</name>
+    <cornerRadius>10</cornerRadius>
+    <dropShadow>yes</dropShadow>
+    <font place="ActiveWindow"><name>Noto Sans CJK SC</name><size>10</size><weight>normal</weight></font>
+    <font place="InactiveWindow"><name>Noto Sans CJK SC</name><size>10</size><weight>normal</weight></font>
+    <font place="MenuItem"><name>Noto Sans CJK SC</name><size>10</size><weight>normal</weight></font>
+    <font place="OSD"><name>Noto Sans CJK SC</name><size>12</size><weight>bold</weight></font>
+  </theme>
+  <desktops>
+    <names>
+      <name>桌面 1</name>
+      <name>桌面 2</name>
+      <name>桌面 3</name>
+      <name>桌面 4</name>
+    </names>
+  </desktops>
+  <keyboard>
+    <default/>
+    <keybind key="W-Return"><action name="Execute"><command>gnome-terminal</command></action></keybind>
+    <keybind key="W-e"><action name="Execute"><command>nautilus</command></action></keybind>
+    <keybind key="W-d"><action name="Execute"><command>pkill -USR1 -f mintdesk.shell</command></action></keybind>
+    <keybind key="W-l"><action name="Execute"><command>mintdesk-lock</command></action></keybind>
+    <keybind key="W-Escape"><action name="Execute"><command>mintdesk-lock</command></action></keybind>
+    <keybind key="Print"><action name="Execute"><command>sh -c 'grim -g "$(slurp)" - | wl-copy'</command></action></keybind>
+    <keybind key="W-q"><action name="Close"/></keybind>
+    <keybind key="W-f"><action name="ToggleMaximize"/></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="W-Left"><action name="SnapToEdge"><direction>left</direction></action></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge"><direction>right</direction></action></keybind>
+  </keyboard>
+  <mouse>
+    <doubleClickTime>500</doubleClickTime>
+    <scrollFactor>1.0</scrollFactor>
+  </mouse>
+</labwc_config>

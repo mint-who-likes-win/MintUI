@@ -1,0 +1,89 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-update-center —— 一个窗口看完所有更新（1.1 新增）
+
+三条更新线各自为政太容易漏：apt 的系统包、mint 的 .mintpkg、fwupd 的固件。
+这里把三条都列出来，装上各自的原生工具再动手，不重写任何更新逻辑。
+"""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def scan(log):
+    res = {}
+    rc, so, _ = U.run("apt-get -s upgrade 2>/dev/null | sed -n '/upgraded,/p'", timeout=120, root=True)
+    apt_n = 0
+    if "upgraded" in so:
+        for tok in so.split():
+            if tok.isdigit() and apt_n == 0:
+                apt_n = int(tok)
+                break
+    res["apt"] = apt_n
+    log("apt 系统包：%d 个可升级" % apt_n)
+    if apt_n:
+        rc, so, _ = U.run("apt list --upgradable 2>/dev/null | tail -n +2 | head -20", timeout=120)
+        for line in so.splitlines():
+            log("  " + line[:110])
+
+    rc, so, _ = U.run("mint upgrade --dry-run 2>&1", timeout=120, root=True)
+    mint_line = [l for l in so.splitlines() if "已装" in l or "升级" in l or "upgrade" in l.lower()]
+    res["mint"] = so.strip()
+    log("mint 附加包：%s" % (mint_line[0][:100] if mint_line else (so.strip().splitlines() or ["无输出"])[0][:100]))
+
+    if U.has("fwupdmgr"):
+        rc, so, _ = U.run("fwupdmgr get-updates --no-reboot-check 2>&1", timeout=180)
+        res["fw"] = so
+        log("固件：%s" % (so.strip().splitlines()[0][:100] if so.strip() else "无输出"))
+    else:
+        log("固件：未装 fwupd，跳过")
+    return res
+
+
+def do_apt(security_only, log):
+    cmd = "apt-get update && apt-get -y upgrade"
+    if security_only:
+        cmd = ("apt-get update && apt-get -y upgrade "
+               "-o Dir::Etc::SourceList=/etc/apt/sources.list.d/security.sources")
+    log("$ " + cmd)
+    rc, so, se = U.run(cmd, timeout=1800, root=True)
+    log(so[-4000:] + se[-1000:])
+    log("apt 完成（rc=%d）" % rc)
+
+
+def do_mint(log):
+    rc, so, se = U.run("mint upgrade -y 2>&1", timeout=900, root=True)
+    log((so or se)[-3000:])
+    log("mint 完成（rc=%d）" % rc)
+
+
+def do_fw(log):
+    for cmd in ("fwupdmgr refresh --force", "fwupdmgr update -y"):
+        rc, so, se = U.run(cmd, timeout=900, root=True)
+        log("$ " + cmd + "\n" + (so or se)[-1500:])
+
+
+def cli():
+    scan(print)
+    if "--apt" in sys.argv:
+        do_apt("--security" in sys.argv, print)
+    if "--mint" in sys.argv:
+        do_mint(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 更新中心")
+    sec = app.check("只装安全更新", False)
+    app.button("检查更新", lambda: app.run_async(lambda: (app.clear(), scan(app.log))))
+    app.button("更新系统包", lambda: app.run_async(lambda: do_apt(sec.get_active(), app.log)))
+    app.button("更新 mint 包", lambda: app.run_async(lambda: do_mint(app.log)))
+    app.button("更新固件", lambda: app.run_async(lambda: do_fw(app.log)))
+    app.run_async(lambda: scan(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

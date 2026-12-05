@@ -1,0 +1,85 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-musthave —— 装完先把中文环境补齐（1.1 新增）
+
+新装的系统最缺的不是驱动，是“能正常用”：中文输入法没有、字体是方框、
+双击压缩包打不开、看视频没解码器。这里按场景分好组，每组一键装，装完即用。
+"""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+GROUPS = [
+    ("中文环境（必装）", ["fcitx5", "fcitx5-chinese-addons", "fcitx5-config-qt",
+                      "fonts-noto-cjk", "fonts-wqy-microhei", "im-config"], True),
+    ("浏览器", ["firefox-esr", "chromium"], False),
+    ("办公", ["libreoffice-writer", "libreoffice-calc", "libreoffice-impress", "evince"], False),
+    ("影音解码", ["ffmpeg", "mpv", "vlc"], False),
+    ("压缩与解压", ["p7zip-full", "unrar-free", "zip", "unzip"], False),
+    ("下载", ["aria2", "transmission-gtk"], False),
+    ("截图与录屏", ["flameshot", "grim", "slurp", "wf-recorder"], False),
+    ("常用小工具", ["gparted", "htop", "neofetch", "curl", "wget"], False),
+]
+
+
+def installed(pkg, log=None):
+    rc, so, _ = U.run("dpkg-query -W -f='${Status}' %s 2>/dev/null" % pkg)
+    return "install ok installed" in so
+
+
+def install(items, log, label=""):
+    log("安装 %s：%s" % (label, " ".join(items)))
+    rc, so, se = U.run("apt-get update -qq", timeout=300, root=True)
+    rc, so, se = U.run("DEBIAN_FRONTEND=noninteractive apt-get install -y %s" % " ".join(items),
+                       timeout=900, root=True)
+    if rc == 0:
+        log("  装好了")
+    else:
+        log("  有失败：%s" % (se.strip().splitlines() or ["?"])[-1][:120])
+
+
+def render(log):
+    for name, items, must in GROUPS:
+        miss = [p for p in items if not installed(p)]
+        log("%-16s %s%s" % (name, "齐了" if not miss else "缺 %d 个：%s" % (len(miss), " ".join(miss)),
+                           "   ← 建议先装" if must and miss else ""))
+
+
+def apply_ime(log):
+    log(U.run("im-config -n fcitx5", root=False)[1])
+    log("输入法框架已设为 fcitx5，注销重登后生效；在 fcitx5 配置里加“拼音”")
+
+
+def cli():
+    render(print)
+    if "--install" in sys.argv:
+        for name, items, must in GROUPS:
+            if name in sys.argv[sys.argv.index("--install") + 1]:
+                install(items, print, name)
+        apply_ime(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 装机必备", height=640)
+    for name, items, must in GROUPS:
+        app.log("%s  %s" % (name, " ".join(items)))
+
+    def run_all_missing():
+        for name, items, must in GROUPS:
+            miss = [p for p in items if not installed(p)]
+            if miss:
+                install(miss, app.log, name)
+        apply_ime(app.log)
+
+    app.button("补齐所有缺的", lambda: app.run_async(run_all_missing))
+    app.button("只装中文环境", lambda: app.run_async(lambda: install(
+        [p for p in GROUPS[0][1] if not installed(p)], app.log, GROUPS[0][0])))
+    app.run_async(lambda: render(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

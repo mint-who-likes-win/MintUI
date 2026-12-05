@@ -11,4 +11,7 @@ mint 包管理器要往系统区（/usr、/var/lib/mintpm）写数据，live 环
 MSG
   exit 1
 fi
-exec /usr/lib/mintui/bin/mint "$@"
+if [ -x /usr/lib/mintui/bin/mint ]; then
+  exec /usr/lib/mintui/bin/mint "$@"
+fi
+exec /opt/MintUI/bin/mint "$@"

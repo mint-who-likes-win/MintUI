@@ -1,0 +1,162 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-share —— 手机和电脑之间传文件（1.1 新增）
+
+数据线、微信文件传输助手、U 盘都麻烦。这里在指定目录起一个临时网页，同一
+WiFi 下手机扫码就能打开：页面上能下载目录里的文件，也能直接上传，落盘就在
+这个目录里。用完点“停”就关，不留后台服务。
+"""
+
+import html
+import os
+import socket
+import sys
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+STATE = {"srv": None, "dir": None, "port": 8088}
+
+
+def local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("223.5.5.5", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def make_handler(root):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _page(self, extra=""):
+            files = sorted(os.listdir(root))
+            rows = "".join(
+                '<li><a href="/f/%s">%s</a> <small>%s</small></li>'
+                % (urllib.parse.quote(f), html.escape(f), U.human(os.path.getsize(os.path.join(root, f))))
+                for f in files if os.path.isfile(os.path.join(root, f))
+            ) or "<li>（空）</li>"
+            body = """<html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<style>body{font-family:sans-serif;margin:24px;max-width:720px}h2{color:#2ec27e}li{margin:8px 0}</style>
+<h2>MintUI 快传</h2>%s
+<form method=post enctype=multipart/form-data><p><input type=file name=f multiple>
+<input type=submit value=上传></p></form>
+<h3>目录里的文件</h3><ul>%s</ul></html>""" % (extra, rows)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def do_GET(self):
+            if self.path.startswith("/f/"):
+                name = urllib.parse.unquote(self.path[3:])
+                path = os.path.join(root, name)
+                if os.path.isfile(path):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(os.path.getsize(path)))
+                    self.end_headers()
+                    with open(path, "rb") as f:
+                        self.wfile.write(f.read())
+                    return
+            self._page()
+
+        def do_POST(self):
+            ctype = self.headers.get("Content-Type", "")
+            length = int(self.headers.get("Content-Length") or 0)
+            if "multipart/form-data" not in ctype:
+                self._page("<p>格式不对</p>")
+                return
+            boundary = ctype.split("boundary=")[-1].encode()
+            data = self.rfile.read(length)
+            saved = 0
+            for chunk in data.split(b"--" + boundary):
+                if b"filename=" not in chunk:
+                    continue
+                head, _, body = chunk.partition(b"\r\n\r\n")
+                fn = head.split(b"filename=")[1].split(b";")[0].strip(b'"').decode("utf-8", "replace")
+                fn = os.path.basename(fn)
+                body = body.rstrip(b"\r\n-")
+                if not fn:
+                    continue
+                with open(os.path.join(root, fn), "wb") as f:
+                    f.write(body)
+                saved += 1
+            self._page("<p style='color:#2ec27e'>收到 %d 个文件</p>" % saved)
+
+    return H
+
+
+def start(root, port, log):
+    if STATE["srv"]:
+        log("已经在跑了，先停掉")
+        return
+    if not os.path.isdir(root):
+        log("目录不存在：%s" % root)
+        return
+    handler = make_handler(root)
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", port), handler)
+    except OSError as e:
+        log("起不来（端口被占？）：%s" % e)
+        return
+    STATE.update(srv=srv, dir=root, port=port)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = "http://%s:%d/" % (local_ip(), port)
+    log("已启动：%s" % url)
+    log("共享目录：%s" % root)
+    if U.has("qrencode"):
+        png = os.path.expanduser("~/mintui-share-qr.png")
+        U.run("qrencode -o %s -s 6 '%s'" % (png, url))
+        log("二维码已存到 %s（手机相册扫或直接输网址）" % png)
+    else:
+        log("装 qrencode 可以生成二维码：apt install qrencode")
+
+
+def stop(log):
+    if STATE["srv"]:
+        STATE["srv"].shutdown()
+        STATE["srv"] = None
+        log("已停止")
+    else:
+        log("没在跑")
+
+
+def cli():
+    if "--start" in sys.argv:
+        i = sys.argv.index("--start")
+        root = sys.argv[i + 1] if len(sys.argv) > i + 1 else os.path.expanduser("~/")
+        port = int(sys.argv[i + 2]) if len(sys.argv) > i + 2 else 8088
+        start(root, port, print)
+        log("按 Ctrl+C 结束")
+        try:
+            while True:
+                import time
+                time.sleep(1)
+        except KeyboardInterrupt:
+            stop(print)
+    elif "--stop" in sys.argv:
+        stop(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 快传", height=520)
+    d = app.entry(os.path.expanduser("~/"))
+    p = app.entry("8088")
+    app.button("启动", lambda: app.run_async(lambda: start(d.get_text(), int(p.get_text() or 8088), app.log)))
+    app.button("停止", lambda: app.run_async(lambda: stop(app.log)))
+    app.log("手机和电脑连同一个 WiFi，手机浏览器打开上面给出的网址即可。")
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

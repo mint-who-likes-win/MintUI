@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 双系统
+Comment=加 Windows 引导、修时间差、查 NTFS
+Exec=mintui-dual-boot
+Icon=applications-system
+Terminal=false
+Categories=System;

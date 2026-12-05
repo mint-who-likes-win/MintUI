@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 体检
+Comment=磁盘、日志、服务、包库全面体检，可一键修
+Exec=mintui-doctor
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mintui-driver.png
+Terminal=false
+Categories=System;

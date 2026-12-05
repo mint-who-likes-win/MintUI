@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mint Shelf (X11)
+Name[zh_CN]=Mint Shelf（X11）
+Comment=MintUI 自研桌面壳（实验性）
+Exec=/usr/local/bin/mintui-session
+TryExec=/usr/local/bin/mintui-session
+Icon=mintui-logo
+DesktopNames=MintUI
+X-GDM-SessionRegisters=true

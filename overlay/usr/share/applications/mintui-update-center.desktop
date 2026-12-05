@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 更新中心
+Comment=系统包、mint 包、固件，一个窗口看完
+Exec=mintui-update-center
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mintui-upgrade.png
+Terminal=false
+Categories=System;

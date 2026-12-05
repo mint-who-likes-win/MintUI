@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 用户
+Comment=建用户、给 sudo、锁账号
+Exec=mintui-user
+Icon=applications-system
+Terminal=false
+Categories=System;

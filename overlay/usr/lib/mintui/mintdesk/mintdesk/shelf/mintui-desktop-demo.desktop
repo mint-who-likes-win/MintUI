@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mint Shelf 预览
+Name[en]=Mint Shelf Preview
+Comment=自研桌面壳的单窗口预览
+Exec=/usr/bin/mint-shelf --preview
+Icon=mintui-logo
+Terminal=false
+Categories=System;DesktopSettings;
+Keywords=MintUI;desktop;demo;
+X-MintUI-Demo=true

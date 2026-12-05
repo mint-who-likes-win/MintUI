@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 写盘
+Comment=把 ISO 写进 U 盘并回读校验
+Exec=mintui-usb-writer
+Icon=applications-system
+Terminal=false
+Categories=System;

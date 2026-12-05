@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<labwc_config>
+  <core>
+    <windowSwitcher show="yes" preview="yes" outlines="yes"/>
+  </core>
+  <theme>
+    <name>MintUI</name>
+  </theme>
+  <keyboard>
+    <keybind key="W-Return"><action name="Execute"><command>gnome-terminal</command></action></keybind>
+    <keybind key="W-d"><action name="Execute"><command>python3 /usr/local/lib/mintdesk/launcher.py</command></action></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="A-Left"><action name="SnapToEdge" direction="left"/></keybind>
+    <keybind key="A-Right"><action name="SnapToEdge" direction="right"/></keybind>
+    <keybind key="W-q"><action name="Close"/></keybind>
+  </keyboard>
+  <mouse>
+    <default/>
+    <context name="Root">
+      <mousebind button="Right" action="Press"><action name="ShowMenu"><menu>root-menu</menu></action></mousebind>
+    </context>
+  </mouse>
+  <menu>
+    <file>menu.xml</file>
+  </menu>
+</labwc_config>

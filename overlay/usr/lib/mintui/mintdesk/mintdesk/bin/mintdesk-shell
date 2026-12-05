@@ -1,0 +1,3 @@
+#!/bin/sh
+# MintUI Desk 桌面壳入口：顶栏 + dock + 开始菜单 + 系统菜单
+PYTHONPATH=/usr/lib/mintui/desk${PYTHONPATH:+:$PYTHONPATH} exec python3 -m mintdesk.shell "$@"

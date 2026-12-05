@@ -10,7 +10,17 @@ log "自启入口启动 DISPLAY=${DISPLAY:-<空>} XAUTHORITY=${XAUTHORITY:-<空>
 # 内核参数 mintui.auto=1 时走无人值守安装（批量装机 / 自动化验证）
 if grep -qw "mintui.auto=1" /proc/cmdline 2>/dev/null; then
     export MINTUI_AUTO=1
-    log "检测到 mintui.auto=1，进入无人值守安装"
+    d=$(sed -n 's/.*mintui\.auto\.desktop=\([a-z]*\).*/\1/p' /proc/cmdline 2>/dev/null | head -1)
+    se=$(sed -n 's/.*mintui\.auto\.session=\([a-z0-9]*\).*/\1/p' /proc/cmdline 2>/dev/null | head -1)
+    [ -n "$d" ] && export MINTUI_AUTO_DESKTOP="$d"
+    [ -n "$se" ] && export MINTUI_AUTO_SESSION="$se"
+    log "检测到 mintui.auto=1，进入无人值守安装 desktop=${d:-gnome} session=${se:-x11}"
+fi
+
+# 已经进入“先试用”桌面：安装器不该再自启（用户要的是纯桌面，需要时从 Dock 手动打开）
+if [ -e /tmp/mintui-trial-desktop ]; then
+    log "trial desktop: skip autostart"
+    exit 0
 fi
 
 # 只在 live 环境跑；装到硬盘后安装器会删掉 /etc/mintui-live

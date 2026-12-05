@@ -1,0 +1,77 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-input —— 触摸校准、键盘布局、鼠标速度（1.1 新增）
+
+老平板和一体机装完 Linux，触摸点会偏、键盘打不出中文标点，这两个最烦人。
+触摸用 xinput map-to-output 把设备绑到屏幕；键盘直接 setxkbmap；鼠标速度写
+xset。Wayland 下能做的有限，会明确告诉你哪条不生效，不装作成功。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def devices(log):
+    rc, so, _ = U.run("xinput list 2>/dev/null | grep -iE 'touch|tablet|pen|keyboard|mouse'")
+    log(so or "xinput 不可用（可能是 Wayland 会话）")
+    rc, so, _ = U.run("xrandr --query 2>/dev/null | grep ' connected'")
+    log("显示器：\n" + (so or "读不到"))
+
+
+def calibrate(dev_id, output, log):
+    rc, so, se = U.run("xinput map-to-output %s %s" % (dev_id, output))
+    log((so or se).strip() or "已把设备 %s 绑到 %s" % (dev_id, output))
+    log("试一下：如果 Y 轴反了，运行 xinput set-prop <id> 'Evdev Axis Inversion' 1 0")
+
+
+def keyboard(layout, variant, log):
+    cmd = "setxkbmap %s" % layout + ((" -variant %s" % variant) if variant else "")
+    rc, so, se = U.run(cmd)
+    log((so or se).strip() or "键盘布局已设为 %s%s" % (layout, "/" + variant if variant else ""))
+    # 让输入法在登录后也生效
+    os_conf = "/etc/default/keyboard"
+    log("提示：改 %s 里的 XKBLAYOUT 可让登录界面也用同一布局" % os_conf)
+
+
+def mouse(speed, log):
+    rc, so, se = U.run("xset m %s" % speed)
+    log((so or se).strip() or "鼠标速度设为其 %s" % speed)
+
+
+def tap(log):
+    rc, so, _ = U.run("xinput list --id-only 'touchpad' 2>/dev/null | head -1")
+    if so.strip():
+        U.run("xinput set-prop %s 'libinput Tapping Enabled' 1" % so.strip())
+        log("已打开触摸板轻点=左键")
+    else:
+        log("没找到触摸板")
+
+
+def cli():
+    devices(print)
+    if "--map" in sys.argv:
+        i = sys.argv.index("--map")
+        calibrate(sys.argv[i + 1], sys.argv[i + 2], print)
+    if "--kbd" in sys.argv:
+        keyboard(sys.argv[sys.argv.index("--kbd") + 1], "", print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 输入设备", height=560)
+    did = app.entry("")
+    out = app.entry("")
+    app.button("列出设备", lambda: app.run_async(lambda: (app.clear(), devices(app.log))))
+    app.button("触摸绑屏幕", lambda: app.run_async(lambda: calibrate(did.get_text(), out.get_text(), app.log)))
+    lay = app.combo(["us", "cn", "gb", "jp", "de", "fr"])
+    app.button("设键盘布局", lambda: app.run_async(lambda: keyboard(lay.get_active_text(), "", app.log)))
+    app.button("触摸板轻点", lambda: app.run_async(lambda: tap(app.log)))
+    app.run_async(lambda: devices(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

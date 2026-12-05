@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-startup-manager —— 开机自启一览（1.1 新增）
+
+两类自启混在一起最容易失控：systemd 系统服务、桌面登录后跑的东西。
+1.1 把两边都列出来，服务可启停，桌面项可直接关掉或删除。
+"""
+
+import glob
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+USER_DIR = os.path.expanduser("~/.config/autostart")
+SYSTEM_DIR = "/etc/xdg/autostart"
+
+
+def services():
+    rc, so, _ = U.run("systemctl list-unit-files --state=enabled --type=service --no-legend --no-pager")
+    rows = []
+    for line in so.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].endswith(".service"):
+            rows.append(parts[0])
+    return rows
+
+
+def desktop_items():
+    rows = []
+    for d in (USER_DIR, SYSTEM_DIR):
+        for f in sorted(glob.glob(os.path.join(d, "*.desktop"))):
+            name = U.out("grep -m1 '^Name=' '%s' | cut -d= -f2-" % f) or os.path.basename(f)
+            rows.append((f, name, "用户" if d == USER_DIR else "系统"))
+    return rows
+
+
+def render(log):
+    log("系统服务（enabled）：")
+    sv = services()
+    for s in sv:
+        log("  " + s)
+    log("共 %d 个" % len(sv))
+    log("\n桌面登录自启：")
+    for f, name, scope in desktop_items():
+        hidden = U.out("grep -m1 '^Hidden=true' '%s'" % f)
+        log("  [%s] %-28s %s%s" % (scope, name[:28], os.path.basename(f), "（已禁用）" if hidden else ""))
+
+
+def toggle_service(name, on, log):
+    act = "enable --now" if on else "disable --now"
+    rc, so, se = U.run("systemctl %s %s" % (act, name), root=True)
+    log("%s %s → %s" % (act, name, (se or so).strip()[:100] or "完成"))
+
+
+def hide_desktop(path, log):
+    if path.startswith(SYSTEM_DIR):
+        log("系统级项不能直接删，写入用户覆盖：")
+        os.makedirs(USER_DIR, exist_ok=True)
+        txt = U.read(path)
+        if "Hidden=" in txt:
+            txt = "\n".join(l for l in txt.splitlines() if not l.startswith("Hidden="))
+        open(os.path.join(USER_DIR, os.path.basename(path)), "w").write(txt + "\nHidden=true\n")
+    else:
+        os.unlink(path)
+    log("已禁用 %s" % os.path.basename(path))
+
+
+def cli():
+    render(print)
+    if "--off" in sys.argv:
+        toggle_service(sys.argv[sys.argv.index("--off") + 1], False, print)
+    if "--on" in sys.argv:
+        toggle_service(sys.argv[sys.argv.index("--on") + 1], True, print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 自启管理", height=680)
+    sv = services()
+    combo = app.combo(sv or ["无"])
+    app.button("禁用它", lambda: app.run_async(lambda: toggle_service(combo.get_active_text(), False, app.log)))
+    app.button("启用它", lambda: app.run_async(lambda: toggle_service(combo.get_active_text(), True, app.log)))
+    d = [x[0] for x in desktop_items()]
+    dcombo = app.combo([os.path.basename(x) for x in d] or ["无"])
+    app.button("关闭这个桌面自启", lambda: app.run_async(lambda: hide_desktop(
+        next((x for x in d if os.path.basename(x) == dcombo.get_active_text()), d[0] if d else ""), app.log)))
+    app.run_async(lambda: render(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

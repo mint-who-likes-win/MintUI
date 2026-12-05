@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 显卡
+Comment=显卡与驱动状态、双显卡提示
+Exec=mintui-gpu
+Icon=applications-system
+Terminal=false
+Categories=System;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 备份
+Comment=家目录、配置、包清单打包
+Exec=mintui-backup
+Icon=applications-system
+Terminal=false
+Categories=Utility;

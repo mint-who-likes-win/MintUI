@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 内核管理
+Comment=内核列表、默认启动项、清旧内核
+Exec=mintui-kernel-manager
+Icon=applications-system
+Terminal=false
+Categories=System;

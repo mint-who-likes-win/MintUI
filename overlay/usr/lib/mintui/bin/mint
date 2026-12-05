@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+"""mint —— MintUI 私有包管理器入口。"""
+
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for candidate in (os.path.dirname(HERE), HERE):  # 安装后在 /usr/lib/mintui，开发时在仓库里
+    if os.path.isdir(os.path.join(candidate, "mintpm2")):
+        sys.path.insert(0, candidate)
+        break
+    if os.path.exists(os.path.join(candidate, "cli.py")):
+        sys.path.insert(0, os.path.dirname(candidate))
+        break
+
+from mintpm2.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

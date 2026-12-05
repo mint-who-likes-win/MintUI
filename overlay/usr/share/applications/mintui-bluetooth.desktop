@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 蓝牙
+Comment=开关、扫描、配对
+Exec=mintui-bluetooth
+Icon=applications-system
+Terminal=false
+Categories=Settings;

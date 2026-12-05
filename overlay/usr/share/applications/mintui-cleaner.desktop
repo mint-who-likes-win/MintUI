@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 空间清理
+Comment=看空间被谁占了，逐项清
+Exec=mintui-cleaner
+Icon=applications-system
+Terminal=false
+Categories=System;

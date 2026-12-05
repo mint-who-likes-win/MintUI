@@ -28,8 +28,19 @@ while :; do
 
     ok=0
     case "$st" in
-      running|degraded)
+      running)
         ok=1
+        ;;
+      degraded)
+        # 1.1 修误判：degraded 不等于好。桌面/dbus/网络这些崩了就是没起来，
+        # 以前一律算成功，结果一台黑屏机器被当成"启动成功"，计数永远清不掉。
+        if systemctl --failed --no-legend --no-pager 2>/dev/null \
+             | grep -Eq 'display-manager|gdm|gnome-shell|gnome-session|lightdm|dbus|NetworkManager'; then
+            ok=0
+            logger -t mintui-bootwatch "degraded with a critical unit failed -> not ok"
+        else
+            ok=1
+        fi
         ;;
       maintenance)
         if systemctl --failed --no-legend --no-pager 2>/dev/null \

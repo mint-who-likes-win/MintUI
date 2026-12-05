@@ -1,0 +1,51 @@
+# MintUI-Dark —— 给 labwc / openbox 用的窗口装饰主题
+# 与桌面壳共用一套 token：深灰底 (#1d232b)、薄荷强调 (#3ce89b)、圆角 10
+border.width: 1
+border.color: #2b333d
+padding.width: 0
+padding.height: 0
+window.handle.width: 0
+window.client.padding.width: 0
+window.client.padding.height: 0
+window.active.border.color: #2b333d
+window.inactive.border.color: #222931
+
+window.active.title.bg: Flat
+window.active.title.bg.color: #1d232b
+window.active.title.separator.color: #2b333d
+window.active.label.bg: Parentrelative
+window.active.label.text.color: #eaf0f5
+
+window.inactive.title.bg: Flat
+window.inactive.title.bg.color: #151a20
+window.inactive.title.separator.color: #232a33
+window.inactive.label.bg: Parentrelative
+window.inactive.label.text.color: #6d7987
+
+window.active.button.unpressed.bg: Flat
+window.active.button.unpressed.bg.color: #1d232b
+window.active.button.unpressed.image.color: #a7b3c0
+window.active.button.hover.bg.color: #262d36
+window.active.button.hover.image.color: #eaf0f5
+window.inactive.button.unpressed.image.color: #4c5663
+window.inactive.button.hover.image.color: #a7b3c0
+
+menu.border.color: #2b333d
+menu.items.bg: Flat
+menu.items.bg.color: #1d232b
+menu.items.text.color: #eaf0f5
+menu.items.disabled.text.color: #4c5663
+menu.items.active.bg: Flat
+menu.items.active.bg.color: #3ce89b
+menu.items.active.text.color: #0d1014
+menu.items.active.disabled.text.color: #4c5663
+menu.separator.color: #2b333d
+menu.title.bg: Flat
+menu.title.bg.color: #151a20
+menu.title.text.color: #a7b3c0
+
+osd.bg: Flat
+osd.bg.color: #1d232b
+osd.border.color: #3ce89b
+osd.border.width: 1
+osd.label.text.color: #eaf0f5

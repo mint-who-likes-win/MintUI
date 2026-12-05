@@ -1,0 +1,90 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-dual-boot —— 和 Windows 共处的三个老问题（1.1 新增）
+
+一、装完 Linux，GRUB 里没有 Windows：开 os-prober 重新生成；
+二、Windows 时间差 8 小时：RTC 存的是本地时间，Linux 按 UTC 读；
+三、NTFS 分区读写：看内核有没有 ntfs3、有没有以只读挂上。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+GRUB_CFG = "/etc/default/grub"
+
+
+def scan(log):
+    log("== Windows 分区 ==")
+    rc, so, _ = U.run("lsblk -o NAME,SIZE,FSTYPE,LABEL | grep -iE 'ntfs|bitlocker'")
+    log(so or "没看到 NTFS 分区")
+    log("== EFI 里的 Windows 引导 ==")
+    rc, so, _ = U.run("ls /boot/efi/EFI 2>/dev/null; ls /sys/firmware/efi/efivars 2>/dev/null | grep -i boot | head -3")
+    log(so or "没有 EFI 目录或无 EFI 启动项")
+    log("== GRUB 现有 Windows 条目 ==")
+    rc, so, _ = U.run("grep -c -i 'windows' /boot/grub/grub.cfg 2>/dev/null")
+    log("匹配到 %s 条" % so.strip())
+    log("== 时间基准 ==")
+    log(U.out("timedatectl show -p RTCUSLO --value") and
+        ("RTC 按本地时间解释：%s" % U.out("timedatectl show -p RTCUSLO --value")))
+
+
+def add_windows(log):
+    txt = U.read(GRUB_CFG)
+    if "GRUB_DISABLE_OS_PROBER" in txt:
+        txt = "\n".join(("GRUB_DISABLE_OS_PROBER=false" if l.startswith("GRUB_DISABLE_OS_PROBER") else l)
+                        for l in txt.splitlines())
+    else:
+        txt += "\nGRUB_DISABLE_OS_PROBER=false\n"
+    tmp = "/tmp/grub.default"
+    open(tmp, "w").write(txt)
+    U.run("cp -a %s %s.mintui.bak; install -m 644 %s %s" % (GRUB_CFG, GRUB_CFG, tmp, GRUB_CFG), root=True)
+    log("已打开 os-prober（原配置备份为 grub.mintui.bak）")
+    if not U.has("os-prober"):
+        log(U.run("apt-get install -y os-prober", timeout=300, root=True)[1][-800:])
+    rc, so, se = U.run("os-prober; update-grub", timeout=300, root=True)
+    log(((so or se).strip()[-1200:]) or "已重新生成菜单")
+
+
+def fix_rtc(local, log):
+    rc, so, se = U.run("timedatectl set-local-rtc %d" % (1 if local else 0), root=True)
+    if local:
+        log("RTC 按本地时间读（和 Windows 一致，双系统推荐）")
+    else:
+        log("RTC 按 UTC 读（纯 Linux 推荐；Windows 那边要改注册表 RealTimeIsUniversal=1）")
+    log((so or se).strip() or "")
+
+
+def ntfs(log):
+    rc, so, _ = U.run("grep -c ntfs3 /proc/filesystems")
+    log("内核 ntfs3 支持：%s" % ("有" if so.strip() not in ("0", "") else "没有（会退回 ntfs-3g 用户态驱动）"))
+    rc, so, _ = U.run("mount | grep -i ntfs")
+    log("当前 NTFS 挂载：\n" + (so or "无"))
+
+
+def cli():
+    scan(print)
+    if "--add-windows" in sys.argv:
+        add_windows(print)
+    if "--rtc-local" in sys.argv:
+        fix_rtc(True, print)
+    if "--rtc-utc" in sys.argv:
+        fix_rtc(False, print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 双系统", height=580)
+    app.button("检查现状", lambda: app.run_async(lambda: (app.clear(), scan(app.log), ntfs(app.log)))
+               )
+    app.button("把 Windows 加进 GRUB", lambda: app.run_async(lambda: add_windows(app.log)))
+    app.button("时间跟 Windows 一致", lambda: app.run_async(lambda: fix_rtc(True, app.log)))
+    app.button("时间按 UTC", lambda: app.run_async(lambda: fix_rtc(False, app.log)))
+    app.run_async(lambda: (scan(app.log), ntfs(app.log)))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

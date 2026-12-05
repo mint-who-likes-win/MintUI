@@ -1,0 +1,50 @@
+#!/bin/sh
+# MintUI live 试用桌面：这一份跑在**全新的 X**（startx -- :1 vt7）里，
+# 由 mintui-live-session 在“先试用，不安装”之后调起，避免在安装器退出的旧 X 上
+# 硬塞桌面（窗口管理器交接会出问题）。这里的流程就是以前验证可用的那套：
+# 先 xhost 放开本机连接，再以 mintui 身份 exec gnome-session。
+export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=GNOME
+export XDG_SESSION_DESKTOP=gnome
+
+LOG=/tmp/mintui-install.log
+log() { printf '%s\n' "$*" | tee -a "$LOG" > /dev/ttyS0 2>/dev/null; }
+
+U=mintui
+id "$U" >/dev/null 2>&1 || U=root
+UID_U=$(id -u "$U")
+RUNDIR="/run/user/$UID_U"
+[ -d "$RUNDIR" ] || { mkdir -p "$RUNDIR" 2>/dev/null; chown "$UID_U:$UID_U" "$RUNDIR" 2>/dev/null; }
+
+DISPLAY="${DISPLAY:-:1}" xhost +local: >/dev/null 2>&1 || true
+
+# Live 试用会话统一走软件渲染：虚拟机（Bochs/QEMU 的 bochs-drm 没有对应的
+# mesa dri 驱动）里硬件 GL 拿不到渲染器，gnome-shell 会直接退出、只剩黑屏。
+# 试用环境对性能不敏感，稳定起桌面优先。
+export LIBGL_ALWAYS_SOFTWARE=1
+export GALLIUM_DRIVER=llvmpipe
+export GNOME_SHELL_SOFTWARE_RENDERING=1
+export GDK_BACKEND=x11
+
+# 镜像里 /home/mintui 的属主可能和实际 live 用户 uid 不一致（历史遗留），
+# 属主不对时 gnome-shell / dconf / tracker 全部写不了配置，必须现场纠正。
+chown -R "$UID_U:$UID_U" "/home/$U" 2>/dev/null || true
+mkdir -p "/home/$U/.cache" "/home/$U/.config" 2>/dev/null || true
+chown -R "$UID_U:$UID_U" "/home/$U/.cache" "/home/$U/.config" 2>/dev/null || true
+chown "$UID_U:$UID_U" "$LOG" 2>/dev/null || true
+chmod 666 "$LOG" 2>/dev/null || true
+
+WALL=/usr/share/backgrounds/mintui-wallpaper.png
+[ -f "$WALL" ] || WALL=/usr/share/mintui/desk/wallpaper.png
+if command -v feh >/dev/null 2>&1 && [ -f "$WALL" ]; then
+    feh --bg-fill "$WALL" >/dev/null 2>&1 &
+fi
+
+log "[desktop] xhost granted on $DISPLAY, starting gnome-session as $U"
+# gnome-session 必须先有一条 session 总线，否则它会直接以 "Failed to start
+# message bus" 退出（镜像里没有 dbus-x11/dbus-launch，只能靠 dbus-run-session）。
+exec sudo -u "$U" env -u XAUTHORITY \
+    DISPLAY="$DISPLAY" \
+    XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome \
+    XDG_RUNTIME_DIR="$RUNDIR" HOME="/home/$U" \
+    dbus-run-session -- gnome-session

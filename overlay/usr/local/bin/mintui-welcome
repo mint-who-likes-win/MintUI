@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-welcome —— 首次登录的落脚页（1.1 新增）
+
+装完系统第一眼不该是空桌面。这里给出：这台机器是什么配置、当前装了什么档位、
+四个最常用的入口（体检、更新、装包、备份），以及一条明确的“不知道点哪就点体检”。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+TOOLS = [
+    ("全面体检", "mintui-doctor", "查磁盘、日志、服务、包库，有问题一键修"),
+    ("检查更新", "mintui-update-center", "系统包 / mint 包 / 固件，一个窗口看完"),
+    ("装软件", "mintui-store", "图形化 mint 包管理，可回滚"),
+    ("做还原点", "mintui-snapshot-gui", "动系统之前先留一手"),
+    ("备份数据", "mintui-backup", "换机、重装前把家目录和配置打包"),
+    ("换国内源", "mintui-repo-mirror", "测速选最快的 Debian 镜像"),
+]
+
+
+def profile():
+    conf = U.read("/etc/mintui/profile.conf")
+    val = dict(l.split("=", 1) for l in conf.splitlines() if "=" in l and not l.startswith("#"))
+    return val
+
+
+def machine(log):
+    log("系统：%s" % U.read("/etc/mintui/release.json").replace("{", "").replace("}", "")[:160])
+    log("主机：%s" % U.out("hostname"))
+    log("CPU：%s" % (U.out("lscpu | grep -m1 'Model name' | cut -d: -f2-").strip() or "未知"))
+    mem = int(U.read("/proc/meminfo").split()[1]) // 1024 if U.read("/proc/meminfo") else 0
+    log("内存：%d MiB" % mem)
+    log("显卡：%s" % (U.out("lspci | grep -m3 -E 'VGA|3D' | cut -d: -f3- | tr '\\n' ';'") or "未知"))
+    log("根分区：%s" % U.out("df -h / | tail -1 | awk '{print $2\" 已用 \"$5\" (\"$3\")\"}'"))
+    p = profile()
+    if p:
+        log("安装档位：%s（swap %s MB，桌面 %s，会话 %s）" % (
+            p.get("PROFILE", "?"), p.get("SWAP_MB", "?"), p.get("DESKTOP", "?"), p.get("SESSION", "?")))
+        if p.get("EXTRAS"):
+            log("已装组件：%s" % p["EXTRAS"])
+
+
+def run_tool(cmd):
+    for d in ("/usr/local/bin", "/usr/bin"):
+        if os.path.exists(os.path.join(d, cmd)):
+            os.spawnlp(os.P_NOWAIT, cmd, cmd)
+            return
+
+
+def cli():
+    machine(print)
+    return 0
+
+
+def gui():
+    app = U.App("欢迎使用 MintUI", width=760, height=620)
+    for label, cmd, desc in TOOLS:
+        app.log("【%s】%s  →  %s" % (label, desc, cmd))
+    app.button("全面体检（推荐先点这个）", lambda: run_tool("mintui-doctor"))
+    for label, cmd, _ in TOOLS:
+        app.button(label, lambda c=cmd: run_tool(c))
+    app.run_async(lambda: machine(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

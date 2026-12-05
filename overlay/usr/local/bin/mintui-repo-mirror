@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-repo-mirror —— 换源前先测速（1.1 新增）
+
+国内装 Debian，官方源经常慢到没法忍。这里对一组镜像实测拿 Release 文件的
+耗时，选最快的写进 /etc/apt/sources.list.d/01-mintui.sources（deb822 格式），
+原文件先备份，改完自动 apt update；不满意点“还原”即可回到出厂源。
+"""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+MIRRORS = [
+    ("deb.debian.org（官方）", "https://deb.debian.org/debian"),
+    ("中科大", "https://mirrors.ustc.edu.cn/debian"),
+    ("清华 TUNA", "https://mirrors.tuna.tsinghua.edu.cn/debian"),
+    ("上海交大", "https://mirror.sjtu.edu.cn/debian"),
+    ("南京大学", "https://mirror.nju.edu.cn/debian"),
+    ("阿里云", "https://mirrors.aliyun.com/debian"),
+    ("腾讯云", "https://mirrors.cloud.tencent.com/debian"),
+    ("华为云", "https://mirrors.huaweicloud.com/debian"),
+    ("中科院软件所", "https://mirrors.opencas.cn/debian"),
+]
+TARGET = "/etc/apt/sources.list.d/01-mintui.sources"
+BACKUP = "/etc/apt/sources.list.d/01-mintui.sources.bak"
+
+
+def codename():
+    rc, so, _ = U.run("grep -oP 'VERSION_CODENAME=\\K\\w+' /etc/os-release")
+    return so.strip() or "trixie"
+
+
+def probe(log):
+    cod = codename()
+    results = []
+    for name, url in MIRRORS:
+        rc, so, _ = U.run(
+            "curl -sS -o /dev/null -m 8 -w '%%{http_code} %%{time_total}' '%s/dists/%s/Release'" % (url, cod),
+            timeout=15)
+        parts = so.split()
+        ok = len(parts) == 2 and parts[0] == "200"
+        t = float(parts[1]) if ok else 99.0
+        log("%-18s %s  %.2fs" % (name, "可用" if ok else "不通", t))
+        results.append((t, name, url, ok))
+    results.sort()
+    return results
+
+
+def apply(url, log):
+    cod = codename()
+    if os.path.exists(TARGET) and not os.path.exists(BACKUP):
+        U.run("cp -a %s %s" % (TARGET, BACKUP), root=True)
+    body = (
+        "Types: deb\n"
+        "URIs: %s\n"
+        "Suites: %s %s-updates %s-backports\n"
+        "Components: main contrib non-free non-free-firmware\n"
+        "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n"
+    ) % (url, cod, cod, cod)
+    tmp = "/tmp/01-mintui.sources"
+    open(tmp, "w").write(body)
+    log("写入 %s → %s" % (TARGET, url))
+    U.run("install -m 644 %s %s" % (tmp, TARGET), root=True)
+    rc, so, se = U.run("apt-get update", timeout=300, root=True)
+    log((so or se)[-2500:])
+
+
+def restore(log):
+    if os.path.exists(BACKUP):
+        U.run("cp -a %s %s" % (BACKUP, TARGET), root=True)
+        log("已还原备份源，更新索引…")
+        log(U.run("apt-get update", timeout=300, root=True)[1][-1500:])
+    else:
+        log("没有备份可还原")
+
+
+def cli():
+    rs = probe(print)
+    best = [r for r in rs if r[3]]
+    print("\n最快：" + (best[0][1] if best else "无可用镜像"))
+    if "--apply" in sys.argv and best:
+        apply(best[0][2], print)
+    if "--restore" in sys.argv:
+        restore(print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 换源")
+    app.button("测速", lambda: app.run_async(lambda: (app.clear(), probe(app.log)))
+               )
+    state = {}
+
+    def pick_and_apply():
+        if not state.get("best"):
+            app.log("先点“测速”")
+            return
+        app.run_async(lambda: apply(state["best"][2], app.log))
+
+    def do_probe():
+        app.clear()
+        rs = probe(app.log)
+        good = [r for r in rs if r[3]]
+        state["best"] = good[0] if good else None
+        app.log("\n建议：%s" % (good[0][1] if good else "没有可用镜像"))
+
+    app.button("用最快的源", pick_and_apply)
+    app.button("还原出厂源", lambda: app.run_async(lambda: restore(app.log)))
+    app.run_async(do_probe)
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

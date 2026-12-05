@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 电源
+Comment=电池健康、三档电源策略、充电上限
+Exec=mintui-power
+Icon=applications-system
+Terminal=false
+Categories=System;

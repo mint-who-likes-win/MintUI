@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI Wine
+Comment=装 wine 并把 exe 注册进菜单
+Exec=mintui-wine
+Icon=applications-system
+Terminal=false
+Categories=Utility;

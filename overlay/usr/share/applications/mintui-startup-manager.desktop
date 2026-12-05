@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 自启管理
+Comment=系统服务与桌面自启一览
+Exec=mintui-startup-manager
+Icon=applications-system
+Terminal=false
+Categories=System;

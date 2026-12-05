@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-audio —— 声音设备与测试（1.1 新增）
+
+“装了没声音”多数是默认输出选错，或者 HDMI 抢了扬声器。这里列 sink/source、
+标出当前默认、切默认、放一段测试音，还能一次性把静音全部解除。
+"""
+
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def devices(log):
+    if not U.has("pactl"):
+        log("没装 pulseaudio-utils / pipewire-pulse 的客户端，读不到设备")
+    rc, so, _ = U.run("pactl list short sinks 2>/dev/null")
+    log("[输出 sink]\n" + (so or "无"))
+    rc, so, _ = U.run("pactl info 2>/dev/null | grep 'Default Sink'")
+    log("默认：%s" % (so.strip() or "未知"))
+    rc, so, _ = U.run("pactl list short sources 2>/dev/null")
+    log("\n[输入 source]\n" + (so or "无"))
+    rc, so, _ = U.run("pactl list short sinks 2>/dev/null | awk '{print $2}'")
+    return [x.strip() for x in so.splitlines() if x.strip()]
+
+
+def set_default(name, log):
+    rc, so, se = U.run("pactl set-default-sink '%s'" % name)
+    log("默认输出 → %s（%s）" % (name, (se or so).strip() or "完成"))
+    rc, so, se = U.run("pactl list short sink-inputs 2>/dev/null | awk '{print $1}'")
+    for sid in so.split():
+        U.run("pactl move-sink-input %s '%s'" % (sid, name))
+    log("已把正在播放的流也挪过去")
+
+
+def test(name, log):
+    log(U.run("pactl set-sink-mute '%s' 0; pactl set-sink-volume '%s' 60%%" % (name, name))[1])
+    rc, so, se = U.run("paplay /usr/share/sounds/alsa/Front_Center.wav 2>&1 || speaker-test -t wav -c 2 -l 1 2>&1 | tail -3")
+    log("测试音已播放")
+
+
+def unmute_all(log):
+    rc, so, _ = U.run("pactl list short sinks | awk '{print $2}'")
+    for s in so.split():
+        U.run("pactl set-sink-mute '%s' 0" % s)
+        U.run("pactl set-sink-volume '%s' 100%%" % s)
+    U.run("amixer sset Master unmute 2>/dev/null; amixer sset Master 100% 2>/dev/null")
+    log("所有输出已解除静音并调到 100%")
+
+
+def cli():
+    ds = devices(print)
+    if "--set" in sys.argv:
+        set_default(sys.argv[sys.argv.index("--set") + 1], print)
+
+
+def gui():
+    app = U.App("MintUI 声音", height=520)
+    ds = devices(lambda *_: None)
+    combo = app.combo(ds or ["无设备"])
+    app.button("列出设备", lambda: app.run_async(lambda: (app.clear(), devices(app.log))))
+    app.button("设为默认", lambda: app.run_async(lambda: set_default(combo.get_active_text(), app.log)))
+    app.button("放测试音", lambda: app.run_async(lambda: test(combo.get_active_text(), app.log)))
+    app.button("全部解除静音", lambda: app.run_async(lambda: unmute_all(app.log)))
+    app.run_async(lambda: devices(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

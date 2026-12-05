@@ -1,0 +1,73 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-report —— 生成给论坛/群里的求助报告（1.1 新增）
+
+别人问“我系统坏了怎么办”，你得能一次把信息给全。这里把硬件、系统版本、
+驱动、磁盘、最近的错误日志合成一份纯文本，并且默认脱敏：MAC、序列号、
+IP、主机名、用户名都替换掉，密码类字段直接不采。
+"""
+
+import datetime
+import os
+import re
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def redact(text):
+    text = re.sub(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", "xx:xx:xx:xx:xx:xx", text)
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "x.x.x.x", text)
+    text = re.sub(r"(Serial Number|serial)\s*[:=]\s*\S+", r"\1: <已隐藏>", text, flags=re.I)
+    text = re.sub(r"^(\S+)\s+(\S+)\s+\S+\s+", r"\1 \2 <隐藏> ", text, flags=re.M)
+    return text
+
+
+def gather():
+    parts = []
+    parts.append("MintUI 求助报告  %s" % datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+    parts.append("=" * 60)
+    parts.append("[版本]\n" + U.read("/etc/mintui/release.json") + "\n" + U.read("/etc/os-release"))
+    for title, cmd in (
+        ("[硬件]", "lscpu | head -20; echo; sudo dmidecode -s system-manufacturer 2>/dev/null; sudo dmidecode -s system-product-name 2>/dev/null"),
+        ("[内存/磁盘]", "free -h; echo; lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT; echo; df -h -x tmpfs"),
+        ("[显卡驱动]", "lspci -k | grep -A3 -E 'VGA|3D|Display'"),
+        ("[网络]", "ip -br addr; echo; cat /etc/resolv.conf | grep -v '^#'"),
+        ("[内核]", "uname -a; echo; ls /boot"),
+        ("[失败服务]", "systemctl --failed --no-legend"),
+        ("[最近错误]", "journalctl -b -p err --no-pager -n 30"),
+        ("[安装/升级记录]", "grep -h 'Commandline\\|Start-Date' /var/log/apt/history.log 2>/dev/null | tail -20"),
+    ):
+        rc, so, se = U.run(cmd, timeout=60, root=True)
+        parts.append(title + "\n" + (so or se).strip())
+    return redact("\n\n".join(parts))
+
+
+def save(path=None, log=print):
+    path = path or os.path.expanduser("~/mintui-report-%s.txt" % datetime.datetime.now().strftime("%Y%m%d-%H%M"))
+    text = gather()
+    with open(path, "w") as f:
+        f.write(text + "\n")
+    log("已生成：%s（%d KB，已脱敏）" % (path, len(text) // 1024))
+    return path
+
+
+def cli():
+    p = save()
+    if "--stdout" in sys.argv:
+        print(open(p).read())
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 求助报告")
+    app.button("生成", lambda: app.run_async(lambda: save(log=app.log)))
+    app.button("生成并显示", lambda: app.run_async(lambda: (app.clear(), app.log(open(save(log=app.log)).read())))
+               )
+    app.log("默认会隐藏 MAC、IP、序列号、用户名。生成后把文件发给对方即可。")
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

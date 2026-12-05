@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 网络急救
+Comment=断网时逐层排查并修
+Exec=mintui-netfix
+Icon=applications-system
+Terminal=false
+Categories=Network;

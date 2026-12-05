@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-user —— 家里多人共用一台机器时（1.1 新增）
+
+加人、给 sudo、锁账号、改默认 shell，这四件事经常要干。密码走 chpasswd 从标准输入喂，
+不会出现在进程列表里；删人不做，避免误删家目录。
+"""
+
+import grp
+import pwd
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def users(log):
+    rows = []
+    for p in pwd.getpwall():
+        if p.pw_uid >= 1000 and p.pw_uid < 60000:
+            sudo = "sudo" in [g.gr_name for g in grp.getgrall() if p.pw_name in g.gr_mem] or p.pw_uid == 1000
+            rows.append((p.pw_name, p.pw_uid, p.pw_shell.split("/")[-1], sudo))
+    for r in rows:
+        log("%-14s uid=%-5d shell=%-8s %s" % (r[0], r[1], r[2], "sudo" if r[3] else ""))
+    return rows
+
+
+def add_user(name, password, sudo, log):
+    if not name.isalnum():
+        log("用户名只能用字母数字")
+        return
+    rc, so, se = U.run("useradd -m -s /bin/bash %s" % name, root=True)
+    if rc != 0:
+        log((se or so).strip() or "建用户失败")
+        return
+    rc, so, se = U.run("chpasswd", root=True, input_text="%s:%s\n" % (name, password))
+    log("已建用户 %s（%s）" % (name, (se or so).strip() or "密码已设"))
+    if sudo:
+        U.run("usermod -aG sudo %s" % name, root=True)
+        log("已加入 sudo 组")
+
+
+def toggle_sudo(name, on, log):
+    cmd = "usermod -aG sudo %s" % name if on else "gpasswd -d %s sudo" % name
+    rc, so, se = U.run(cmd, root=True)
+    log((so or se).strip() or ("%s sudo %s" % (name, "已给" if on else "已收回")))
+
+
+def lock(name, on, log):
+    rc, so, se = U.run("usermod %s %s" % ("-L" if on else "-U", name), root=True)
+    log((so or se).strip() or ("%s 已%s" % (name, "锁定" if on else "解锁")))
+
+
+def cli():
+    users(print)
+    if "--add" in sys.argv:
+        i = sys.argv.index("--add")
+        add_user(sys.argv[i + 1], sys.argv[i + 2], "--sudo" in sys.argv, print)
+    if "--sudo" in sys.argv and "--add" not in sys.argv:
+        toggle_sudo(sys.argv[sys.argv.index("--sudo") + 1], True, print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 用户", height=560)
+    name = app.entry("名字")
+    pw = app.entry("密码")
+    root = app.check("给 sudo", True)
+    app.button("现有用户", lambda: app.run_async(lambda: (app.clear(), users(app.log))))
+    app.button("新建用户", lambda: app.run_async(lambda: add_user(name.get_text(), pw.get_text(), root.get_active(), app.log)))
+    app.button("给 sudo", lambda: app.run_async(lambda: toggle_sudo(name.get_text(), True, app.log)))
+    app.button("收回 sudo", lambda: app.run_async(lambda: toggle_sudo(name.get_text(), False, app.log)))
+    app.button("锁定账号", lambda: app.run_async(lambda: lock(name.get_text(), True, app.log)))
+    app.run_async(lambda: users(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

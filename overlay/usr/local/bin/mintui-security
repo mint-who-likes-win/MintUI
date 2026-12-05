@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-security —— 装完机器该看的几眼（1.1 新增）
+
+不假装是安全扫描器，只查最要命的四件事：防火墙没开、SSH 允许 root 登录、
+无人值守升级没开、sudo 免密给得太宽。每项都能一键改成保守配置。
+"""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def checks(log):
+    res = {}
+
+    rc, so, _ = U.run("command -v ufw && ufw status 2>/dev/null | head -3")
+    fw_on = "Status: active" in so
+    res["ufw"] = fw_on
+    log("防火墙：%s" % ("已开" if fw_on else (so.splitlines()[0][:60] if so.strip() else "未装 ufw")))
+
+    sshd = "/etc/ssh/sshd_config"
+    txt = U.read(sshd)
+    root_login = ""
+    for line in txt.splitlines():
+        if re.match(r"^PermitRootLogin\\s+", line) and not line.strip().startswith("#"):
+            root_login = line.split()[1]
+    pw = any(re.match(r"^PasswordAuthentication\\s+yes", l) and not l.startswith("#") for l in txt.splitlines())
+    res["ssh"] = root_login not in ("yes", "prohibit-password")
+    log("SSH：root 登录=%s，密码登录=%s" % (root_login or "默认(prohibit-password)", "开" if pw else "关"))
+
+    au = U.out("systemctl is-enabled unattended-upgrades 2>/dev/null")
+    res["auto"] = au == "enabled"
+    log("无人值守安全更新：%s" % (au or "未配置"))
+
+    rc, so, _ = U.run("grep -rl 'NOPASSWD' /etc/sudoers /etc/sudoers.d/ 2>/dev/null")
+    res["sudo"] = not so.strip()
+    log("sudo 免密规则：%s" % ("无" if not so.strip() else so.strip().replace("\n", ", ")[:80]))
+
+    fw = U.out("command -v nft && nft list ruleset 2>/dev/null | wc -l")
+    log("nftables 规则行数：%s" % (fw or "0"))
+    return res
+
+
+def harden(which, log):
+    if which == "fw":
+        log(U.run("ufw --force enable && ufw default deny incoming && ufw default allow outgoing", timeout=60, root=True)[1][-800:])
+    elif which == "ssh":
+        path = "/etc/ssh/sshd_config"
+        txt = U.read(path)
+        if "PermitRootLogin" in txt:
+            txt = re.sub(r"(?m)^\\s*#?\\s*PermitRootLogin.*$", "PermitRootLogin no", txt)
+        else:
+            txt += "\nPermitRootLogin no\n"
+        tmp = "/tmp/sshd_config.mintui"
+        open(tmp, "w").write(txt)
+        U.run("cp -a %s %s.mintui.bak; install -m 600 %s %s" % (path, path, tmp, path), root=True)
+        U.run("sshd -t && systemctl reload ssh", timeout=60, root=True)
+        log("已禁止 root 直接 SSH 登录（原配置备份在 %s.mintui.bak）" % path)
+    elif which == "auto":
+        log(U.run("apt-get install -y unattended-upgrades && systemctl enable --now unattended-upgrades",
+                  timeout=300, root=True)[1][-1200:])
+
+
+def cli():
+    checks(print)
+    for k in ("fw", "ssh", "auto"):
+        if "--" + k in sys.argv:
+            harden(k, print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 安全检查")
+    app.button("重新检查", lambda: app.run_async(lambda: (app.clear(), checks(app.log))))
+    app.button("开防火墙", lambda: app.run_async(lambda: harden("fw", app.log)))
+    app.button("禁 root SSH", lambda: app.run_async(lambda: harden("ssh", app.log)))
+    app.button("开自动更新", lambda: app.run_async(lambda: harden("auto", app.log)))
+    app.run_async(lambda: checks(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

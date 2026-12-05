@@ -1,0 +1,108 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-toolbox —— 工具总入口（1.1 新增）
+
+菜单里散着十几个自研工具，新用户根本不知道该点哪个。这一个窗口按“要干什么”
+分组列出来，点条目直接起对应程序，比让他记命令友好。
+"""
+
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+GROUPS = [
+    ("装完先看", [
+        ("欢迎页", "mintui-welcome", "机器概况与常用入口"),
+        ("装机必备", "mintui-musthave", "中文环境、浏览器、办公、解码"),
+        ("全面体检", "mintui-doctor", "磁盘/日志/服务/包库，可一键修"),
+        ("检查更新", "mintui-update-center", "系统包 + mint 包 + 固件"),
+    ]),
+    ("装东西", [
+        ("应用商店", "mintui-store", "mint 包图形前端，可回滚"),
+        ("AppImage", "mintui-appimage", "把单个 AppImage 装进菜单"),
+        ("Wine", "mintui-wine", "exe 注册进菜单"),
+        ("离线搬运", "mintui-offline", "有网机器下包，无网机器装"),
+    ]),
+    ("日常用", [
+        ("快传", "mintui-share", "手机扫码上传下载"),
+        ("截图录屏", "mintui-screencast", "截图与录屏"),
+        ("空间清理", "mintui-cleaner", "看空间被谁占了"),
+        ("监视器", "mintui-monitor", "CPU/内存/温度/网速"),
+    ]),
+    ("系统维护", [
+        ("还原点", "mintui-snapshot-gui", "建点、还原、清理"),
+        ("备份", "mintui-backup", "家目录+配置+包清单"),
+        ("系统搬家", "mintui-clone", "整套系统搬到另一块盘"),
+        ("双系统", "mintui-dual-boot", "Windows 引导与时间"),
+        ("内核管理", "mintui-kernel-manager", "默认启动项、清旧内核"),
+        ("自启管理", "mintui-startup-manager", "服务与桌面自启"),
+        ("开机分析", "mintui-boot-analyze", "开机慢在哪"),
+        ("求助报告", "mintui-report", "脱敏的系统报告"),
+        ("用户", "mintui-user", "建用户、给 sudo"),
+    ]),
+    ("硬件", [
+        ("显示", "mintui-display", "分辨率、缩放、夜灯"),
+        ("输入设备", "mintui-input", "触摸校准、键盘布局"),
+        ("声音", "mintui-audio", "切输出、测声音"),
+        ("蓝牙", "mintui-bluetooth", "开关、扫描、配对"),
+        ("显卡", "mintui-gpu", "驱动状态、双显卡"),
+        ("电源", "mintui-power", "电池健康、三档策略"),
+    ]),
+    ("网络与时间", [
+        ("网络急救", "mintui-netfix", "断网逐层排查"),
+        ("换源", "mintui-repo-mirror", "测速选最快镜像"),
+        ("代理", "mintui-proxy", "环境变量/apt/GNOME"),
+        ("时间", "mintui-time", "时区与校时"),
+    ]),
+    ("安全与外观", [
+        ("安全检查", "mintui-security", "防火墙/SSH/自动更新"),
+        ("外观", "mintui-theme", "明暗、强调色、动画"),
+    ]),
+    ("介质", [("写盘", "mintui-usb-writer", "ISO 写 U 盘并校验")]),
+]
+
+
+def find(cmd):
+    for d in ("/usr/local/bin", "/usr/bin", "/usr/local/sbin"):
+        p = os.path.join(d, cmd)
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+def launch(cmd):
+    p = find(cmd)
+    if not p:
+        print("缺失：%s（可能被裁掉了）" % cmd)
+        return
+    subprocess.Popen([p], close_fds=True)
+
+
+def cli():
+    for g, items in GROUPS:
+        print("\n[%s]" % g)
+        for name, cmd, desc in items:
+            print("  %-8s %-22s %s" % ("有" if find(cmd) else "缺", name, desc))
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 工具箱", width=900, height=700)
+    for g, items in GROUPS:
+        app.log("\n── %s ──" % g)
+        for name, cmd, desc in items:
+            app.log("  %-10s %-24s %s" % (name, cmd, desc))
+    app.button("全面体检", lambda: launch("mintui-doctor"))
+    app.button("更新中心", lambda: launch("mintui-update-center"))
+    app.button("应用商店", lambda: launch("mintui-store"))
+    app.button("还原点", lambda: launch("mintui-snapshot-gui"))
+    app.button("备份", lambda: launch("mintui-backup"))
+    app.button("写盘", lambda: launch("mintui-usb-writer"))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

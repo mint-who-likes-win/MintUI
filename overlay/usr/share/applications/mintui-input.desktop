@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 输入设备
+Comment=触摸校准、键盘布局、触摸板
+Exec=mintui-input
+Icon=applications-system
+Terminal=false
+Categories=Settings;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI 安全检查
+Comment=防火墙、SSH、自动更新、sudo 免密
+Exec=mintui-security
+Icon=applications-system
+Terminal=false
+Categories=System;Security;

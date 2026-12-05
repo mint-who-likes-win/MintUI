@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-cleaner —— 空间去哪了、哪些能删（1.1 新增）
+
+不搞“一键释放 20G”那种吓人的东西。先量：apt 缓存、journal、缩略图、
+崩溃转储、旧内核、/tmp，各自多少；每一项单独给按钮，删之前把命令打出来。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+TARGETS = [
+    ("apt 下载缓存", "apt-get clean", "du -sh /var/cache/apt/archives 2>/dev/null | cut -f1", True),
+    ("journal 日志（留 7 天）", "journalctl --vacuum-time=7d", "journalctl --disk-usage 2>/dev/null | tail -1", True),
+    ("崩溃转储", "rm -rf /var/crash/*", "du -sh /var/crash 2>/dev/null | cut -f1", True),
+    ("缩略图缓存", "rm -rf /home/*/.cache/thumbnails/*", "du -sh /home/*/.cache/thumbnails 2>/dev/null | cut -f1", False),
+    ("/tmp 里的老文件", "find /tmp -type f -atime +7 -delete", "du -sh /tmp | cut -f1", True),
+    ("包管理器旧版本", "mint doctor --fix", "mint list 2>/dev/null | wc -l", True),
+]
+
+
+def scan(log):
+    total = 0
+    for name, cmd, size_cmd, root in TARGETS:
+        size = U.out(size_cmd)
+        log("%-22s %-10s %s" % (name, size or "-", cmd))
+    rc, so, _ = U.run("du -sh /var/log /var/cache 2>/dev/null")
+    log("\n" + (so or ""))
+    rc, so, _ = U.run("df -h / | tail -1")
+    log("根分区：" + (so.strip() or "读不到"))
+
+
+def clean(idx, log):
+    name, cmd, _, root = TARGETS[idx]
+    log("执行：%s" % cmd)
+    rc, so, se = U.run(cmd, timeout=300, root=root)
+    log((so or se).strip()[-800:] or "完成（rc=%d）" % rc)
+
+
+def cli():
+    scan(print)
+    if "--clean" in sys.argv:
+        clean(int(sys.argv[sys.argv.index("--clean") + 1]), print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 空间清理", height=600)
+    scan_and_log = lambda: (app.clear(), scan(app.log))
+    app.run_async(scan_and_log)
+    app.button("重新统计", lambda: app.run_async(scan_and_log))
+    for i, (name, cmd, _, _) in enumerate(TARGETS):
+        app.button(name.split("（")[0], lambda i=i: app.run_async(lambda: clean(i, app.log)))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

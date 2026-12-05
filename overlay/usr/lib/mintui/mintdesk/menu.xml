@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu xmlns="http://openbox.org/3.4/menu">
+  <menu id="root-menu" label="MintUI">
+    <item label="终端"><action name="Execute"><command>gnome-terminal</command></action></item>
+    <item label="文件"><action name="Execute"><command>nautilus</command></action></item>
+    <item label="设置"><action name="Execute"><command>gnome-control-center</command></action></item>
+    <item label="应用列表"><action name="Execute"><command>python3 /usr/local/lib/mintdesk/launcher.py</command></action></item>
+    <separator/>
+    <item label="锁屏"><action name="Execute"><command>swaylock -f -c 101b16</command></action></item>
+    <item label="注销"><action name="Exit"/></item>
+    <separator/>
+    <item label="重启"><action name="Execute"><command>systemctl reboot</command></action></item>
+    <item label="关机"><action name="Execute"><command>systemctl poweroff</command></action></item>
+  </menu>
+</openbox_menu>

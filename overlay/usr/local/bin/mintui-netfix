@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-netfix —— 断网/慢网的现场处置（1.1 新增）
+
+装机后最常见的求助就是“上不了网”。先照链路一层层看：网卡认没认、有没有 IP、
+能不能通网关、DNS 解不解析，然后把最可能的那一步修掉，不整段重装网络。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def diag(log):
+    log("== 网卡 ==")
+    rc, so, _ = U.run("ip -br link")
+    log(so or "读不到")
+    rc, so, _ = U.run("ip -br addr show scope global")
+    log(so or "无 IPv4 地址")
+    has_ip = bool(so.strip())
+
+    log("== 默认路由 ==")
+    rc, gw, _ = U.run("ip route show default")
+    log(gw.strip() or "没有默认路由")
+
+    log("== 网关连通 ==")
+    gwip = ""
+    for tok in gw.split():
+        if tok.count(".") == 3:
+            gwip = tok
+            break
+    if gwip:
+        rc, so, _ = U.run("ping -c 2 -W 3 %s | tail -2" % gwip)
+        log(so.strip() or "不通")
+
+    log("== DNS ==")
+    rc, so, _ = U.run("cat /etc/resolv.conf | grep -v '^#' | grep nameserver")
+    log(so.strip() or "没有 nameserver")
+    rc, so, _ = U.run("getent hosts deb.debian.org")
+    dns_ok = bool(so.strip())
+    log("解析 deb.debian.org：%s" % ("成功 " + so.split()[0] if dns_ok else "失败"))
+
+    log("== 无线/射频 ==")
+    log(U.run("rfkill list 2>/dev/null | head -12")[1].strip() or "无 rfkill")
+    log("== NetworkManager ==")
+    log(U.run("nmcli -t -f STATE,CONNECTIVITY general 2>/dev/null")[1].strip() or "未使用 NM")
+    return {"has_ip": has_ip, "gw": gwip, "dns_ok": dns_ok}
+
+
+def fix(state, mode, log):
+    if mode == "rfkill":
+        rc, so, se = U.run("rfkill unblock all", root=True)
+        log("解除射频封锁：%s" % (so or se).strip())
+    elif mode == "dhcp":
+        dev = U.out("ip route show default | awk '{print $5}' | head -1") or U.out("ip -br link | awk '$1!=\"lo\"{print $1}' | head -1")
+        log("对 %s 重新拿地址" % dev)
+        U.run("dhclient -r %s; dhclient %s" % (dev, dev), timeout=60, root=True)
+    elif mode == "nm":
+        log(U.run("systemctl restart NetworkManager && sleep 2 && nmcli networking on", timeout=90, root=True)[1])
+    elif mode == "dns":
+        log("把 DNS 换成 223.5.5.5 / 119.29.29.29")
+        U.run("cp /etc/resolv.conf /etc/resolv.conf.mintui.bak 2>/dev/null; "
+              "printf 'nameserver 223.5.5.5\\nnameserver 119.29.29.29\\n' > /etc/resolv.conf", root=True)
+
+
+def cli():
+    st = diag(print)
+    if "--fix" in sys.argv:
+        fix(st, sys.argv[sys.argv.index("--fix") + 1], print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 网络急救")
+    app.button("重新检查", lambda: app.run_async(lambda: (app.clear(), diag(app.log))))
+    for label, mode in (("解封无线", "rfkill"), ("重新拿地址", "dhcp"),
+                        ("重启网络服务", "nm"), ("换 DNS", "dns")):
+        app.button(label, lambda m=mode: app.run_async(lambda: fix({}, m, app.log)))
+    app.run_async(lambda: diag(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

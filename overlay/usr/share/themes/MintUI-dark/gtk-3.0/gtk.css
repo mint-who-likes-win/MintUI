@@ -1,0 +1,281 @@
+/* MintUI GTK3 主题 —— 深薄荷（Dark Mint）
+ * 深绿黑底 + 薄荷绿强调色，与系统配色统一
+ * 控件带 160~220ms 过渡，切换不硬切
+ */
+
+/* ---------- 基础色板 ---------- */
+@define-color accent_color #8FBF45;
+@define-color accent_bg_color #8FBF45;
+@define-color accent_fg_color #0E1712;
+@define-color selected_bg_color #8FBF45;
+@define-color selected_fg_color #0E1712;
+@define-color theme_selected_bg_color #8FBF45;
+@define-color theme_selected_fg_color #0E1712;
+
+@define-color theme_bg_color #101B16;
+@define-color theme_fg_color #E3F1E9;
+@define-color theme_base_color #16241E;
+@define-color theme_text_color #E3F1E9;
+@define-color theme_unfocused_bg_color #0D1613;
+@define-color theme_unfocused_fg_color #9DB3A8;
+@define-color theme_unfocused_base_color #142019;
+@define-color theme_unfocused_text_color #C6D8CE;
+@define-color theme_unfocused_selected_bg_color #6F9A2E;
+@define-color insensitive_bg_color #16241E;
+@define-color insensitive_fg_color #6F8177;
+@define-color borders #2C4237;
+@define-color unfocused_borders #243428;
+@define-color warning_color #D9A445;
+@define-color error_color #D96A5F;
+@define-color success_color #8FBF45;
+
+@define-color card_bg #1B2A23;
+@define-color card_hover #22352C;
+@define-color sidebar_bg #0E1813;
+@define-color headerbar_bg #16241E;
+@define-color headerbar_backdrop #111C17;
+
+/* ---------- 全局 ---------- */
+* {
+  outline-color: alpha(@accent_color, 0.55);
+  outline-style: solid;
+  outline-width: 1px;
+  outline-offset: -1px;
+}
+
+window,
+.background {
+  background-color: @theme_bg_color;
+  color: @theme_fg_color;
+}
+
+/* ---------- 标题栏 ---------- */
+headerbar,
+.titlebar {
+  background-image: none;
+  background-color: @headerbar_bg;
+  color: @theme_fg_color;
+  border-bottom: 1px solid @borders;
+  box-shadow: none;
+  transition: background-color 180ms ease;
+}
+
+headerbar:backdrop,
+.titlebar:backdrop {
+  background-color: @headerbar_backdrop;
+  color: @theme_unfocused_fg_color;
+}
+
+/* ---------- 卡片 ---------- */
+.card,
+.frame,
+.view {
+  background-color: @card_bg;
+  border: 1px solid @borders;
+  border-radius: 12px;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.card:hover {
+  background-color: @card_hover;
+  border-color: alpha(@accent_color, 0.45);
+}
+
+/* ---------- 按钮 ---------- */
+button {
+  background-image: none;
+  background-color: @card_bg;
+  color: @theme_fg_color;
+  border: 1px solid @borders;
+  border-radius: 10px;
+  padding: 6px 14px;
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+button:hover {
+  background-color: @card_hover;
+  border-color: alpha(@accent_color, 0.5);
+}
+
+button:active,
+button:checked {
+  background-color: alpha(@accent_color, 0.22);
+  border-color: @accent_color;
+}
+
+button.suggested-action {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  border-color: @accent_color;
+  font-weight: bold;
+}
+
+button.suggested-action:hover {
+  background-color: shade(@accent_bg_color, 1.08);
+}
+
+button.destructive-action {
+  background-color: alpha(@error_color, 0.18);
+  color: @error_color;
+  border-color: alpha(@error_color, 0.6);
+}
+
+button:disabled {
+  background-color: @insensitive_bg_color;
+  color: @insensitive_fg_color;
+  border-color: @unfocused_borders;
+}
+
+/* ---------- 输入框 ---------- */
+entry,
+spinbutton,
+searchbar entry {
+  background-color: @theme_base_color;
+  color: @theme_text_color;
+  border: 1px solid @borders;
+  border-radius: 10px;
+  padding: 6px 10px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+entry:focus,
+spinbutton:focus {
+  border-color: @accent_color;
+  box-shadow: 0 0 0 2px alpha(@accent_color, 0.25);
+}
+
+/* ---------- 列表 / 侧栏 ---------- */
+list,
+listbox,
+columnview {
+  background-color: transparent;
+}
+
+row {
+  transition: background-color 160ms ease;
+}
+
+row:hover {
+  background-color: @card_hover;
+}
+
+row:selected,
+list row:selected {
+  background-color: alpha(@accent_color, 0.20);
+  color: @theme_fg_color;
+}
+
+.sidebar,
+sidebar {
+  background-color: @sidebar_bg;
+  border-right: 1px solid @borders;
+}
+
+/* ---------- 开关 / 滑块 / 进度 ---------- */
+switch {
+  background-color: @card_bg;
+  border: 1px solid @borders;
+  border-radius: 999px;
+  transition: background-color 200ms ease, border-color 200ms ease;
+}
+
+switch:checked {
+  background-color: @accent_bg_color;
+  border-color: @accent_color;
+}
+
+switch slider {
+  background-color: #E3F1E9;
+  border-radius: 999px;
+  transition: background-color 200ms ease;
+}
+
+switch:checked slider {
+  background-color: @accent_fg_color;
+}
+
+scale trough {
+  background-color: @card_bg;
+  border-radius: 999px;
+}
+
+scale trough highlight {
+  background-color: @accent_bg_color;
+  border-radius: 999px;
+  transition: background-color 160ms ease;
+}
+
+progressbar trough {
+  background-color: @card_bg;
+  border-radius: 999px;
+}
+
+progressbar progress,
+levelbar block.filled {
+  background-color: @accent_bg_color;
+  border-radius: 999px;
+}
+
+/* ---------- 标签页 ---------- */
+notebook > header {
+  background-color: @theme_bg_color;
+  border-color: @borders;
+}
+
+notebook > header tab {
+  border-radius: 10px 10px 0 0;
+  transition: background-color 160ms ease;
+}
+
+notebook > header tab:checked {
+  background-color: @card_bg;
+  border-color: @accent_color;
+  color: @theme_fg_color;
+}
+
+/* ---------- 弹层 / 菜单 ---------- */
+popover,
+menu,
+.context-menu {
+  background-color: @card_bg;
+  color: @theme_fg_color;
+  border: 1px solid @borders;
+  border-radius: 12px;
+}
+
+menuitem:hover {
+  background-color: alpha(@accent_color, 0.20);
+}
+
+/* ---------- 滚动条 ---------- */
+scrollbar {
+  background-color: transparent;
+}
+
+scrollbar slider {
+  background-color: alpha(@theme_fg_color, 0.22);
+  border-radius: 999px;
+  min-width: 6px;
+  min-height: 6px;
+  transition: background-color 160ms ease;
+}
+
+scrollbar slider:hover {
+  background-color: alpha(@accent_color, 0.65);
+}
+
+/* ---------- 文本 ---------- */
+selection {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+label.dim-label,
+.dim-label {
+  color: @theme_unfocused_fg_color;
+}
+
+link,
+.link {
+  color: @accent_color;
+}

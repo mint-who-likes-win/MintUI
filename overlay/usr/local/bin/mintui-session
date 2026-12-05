@@ -1,0 +1,86 @@
+#!/bin/sh
+# MintUI 会话入口：优先原生 Wayland（sway / labwc），失败自动回退 X11 壳。
+export XDG_CURRENT_DESKTOP=MintUI
+export XDG_SESSION_DESKTOP=mintui
+export XDG_SESSION_TYPE=wayland
+export GDK_BACKEND=wayland,x11
+export QT_QPA_PLATFORM=wayland
+export MOZ_ENABLE_WAYLAND=1
+export _JAVA_AWT_WM_NONREPARENTING=1
+export WLR_RENDERER_ALLOW_SOFTWARE=1
+export WLR_NO_HARDWARE_CURSORS=1
+
+RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$RUNTIME" 2>/dev/null && chmod 700 "$RUNTIME" 2>/dev/null
+export XDG_RUNTIME_DIR="$RUNTIME"
+WALL=/usr/share/mintui/desk/wallpaper.png
+[ -f "$WALL" ] || WALL=/usr/share/backgrounds/mintui-wallpaper.png
+
+COMPOSITOR=""
+if command -v labwc >/dev/null 2>&1; then
+    COMPOSITOR=labwc
+elif command -v sway >/dev/null 2>&1; then
+    COMPOSITOR=sway
+fi
+
+x11_fallback() {
+    export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
+    unset WAYLAND_DISPLAY
+    if command -v openbox >/dev/null 2>&1; then
+        openbox &
+        OB=$!
+        sleep 0.4
+    else
+        OB=
+    fi
+    command -v feh >/dev/null 2>&1 && feh --bg-fill "$WALL" >/dev/null 2>&1 &
+    command -v picom >/dev/null 2>&1 && picom -b --backend xrender >/dev/null 2>&1 &
+    command -v dunst >/dev/null 2>&1 && dunst >/dev/null 2>&1 &
+    mint-shelf >/tmp/mint-shelf.log 2>&1 &
+    SHELF=$!
+    if [ -n "$OB" ]; then wait "$OB"; else wait "$SHELF"; fi
+}
+
+if [ -z "$COMPOSITOR" ]; then
+    echo "mintui-session: 没有可用的 Wayland 合成器，回退 X11" >&2
+    x11_fallback
+    exit 0
+fi
+
+if [ "$COMPOSITOR" = labwc ]; then
+    labwc &
+    CPID=$!
+else
+    CONFIG=/etc/mintui/sway.conf
+    if [ -f "$CONFIG" ]; then
+        sway -c "$CONFIG" &
+    else
+        sway &
+    fi
+    CPID=$!
+fi
+
+i=0
+while [ "$i" -lt 45 ]; do
+    [ -S "$RUNTIME/wayland-0" ] && break
+    kill -0 "$CPID" 2>/dev/null || break
+    sleep 0.2
+    i=$((i + 1))
+done
+
+if [ ! -S "$RUNTIME/wayland-0" ]; then
+    echo "mintui-session: $COMPOSITOR 起不来，回退 X11" >&2
+    kill "$CPID" 2>/dev/null
+    x11_fallback
+    exit 0
+fi
+
+if [ -f "$WALL" ] && command -v swaybg >/dev/null 2>&1; then
+    swaybg -m fill -i "$WALL" >/dev/null 2>&1 &
+fi
+if command -v swayidle >/dev/null 2>&1; then
+    swayidle -w timeout 900 'swaylock -f' >/dev/null 2>&1 &
+fi
+mint-shelf >/tmp/mint-shelf.log 2>&1 &
+
+wait "$CPID"

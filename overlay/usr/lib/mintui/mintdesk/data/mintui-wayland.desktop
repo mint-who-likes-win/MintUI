@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MintUI Desk (Wayland)
+Name[zh_CN]=MintUI 桌面（Wayland）
+Comment=自研桌面壳，原生 Wayland 会话（labwc + gtk-layer-shell）
+Exec=/usr/local/bin/mintui-session-wayland
+TryExec=/usr/local/bin/mintui-session-wayland
+Icon=mintui
+DesktopNames=MintUI
+X-GDM-SessionRegisters=true

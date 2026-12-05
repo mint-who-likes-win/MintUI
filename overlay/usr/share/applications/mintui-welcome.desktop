@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=欢迎使用 MintUI
+Comment=MintUI 1.1 的落脚页：机器概况 + 常用入口
+Exec=mintui-welcome
+Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mintui-about.png
+Terminal=false
+Categories=System;

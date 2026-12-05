@@ -1,0 +1,81 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""mintui-kernel-manager —— 内核列表 / 默认启动项 / 清旧内核（1.1 新增）
+
+grub 默认项改错，重启就进不去系统；旧内核一堆，/boot 早晚占满。
+这里只做三件事：看清楚有几套、把默认项写进 grubenv、删掉明确不要的。
+"""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, "/usr/lib/mintui")
+import mintui_ui as U
+
+
+def kernels():
+    rc, so, _ = U.run("ls -1 /boot/vmlinuz-* 2>/dev/null")
+    ks = sorted(x.split("vmlinuz-")[-1] for x in so.splitlines() if x.strip())
+    rc, dp, _ = U.run("dpkg-query -W -f='${Package}\\n' 'linux-image-*' 2>/dev/null")
+    pkgs = [p for p in dp.splitlines() if p.strip()]
+    rc, run, _ = U.run("uname -r")
+    return ks, pkgs, run.strip()
+
+
+def boot_entries(log):
+    rc, so, _ = U.run("grep -E \"^menuentry|^\\s+menuentry\" /boot/grub/grub.cfg 2>/dev/null | head -20")
+    n = 0
+    for line in so.splitlines():
+        m = re.search(r"(?:'([^']*)'|\"([^\"]*)\")", line)
+        label = (m.group(1) or m.group(2)) if m else line
+        log("  %d) %s" % (n, label[:90]))
+        n += 1
+    return n
+
+
+def set_default(idx, log):
+    rc, so, se = U.run("grub-set-default %d && grub-editenv list" % idx, root=True)
+    log((so or se).strip() or "已设置")
+
+
+def purge(version, log):
+    log("清理 %s 相关包" % version)
+    for p in ("linux-image-%s" % version, "linux-headers-%s" % version):
+        rc, so, se = U.run("apt-get purge -y %s" % p, timeout=300, root=True)
+        log("  %s → rc=%d %s" % (p, rc, (se or so).strip().splitlines()[-1][:80] if (se or so).strip() else ""))
+    U.run("update-grub", timeout=180, root=True)
+
+
+def render(log):
+    ks, pkgs, run = kernels()
+    log("当前运行内核：%s" % run)
+    log("已装内核：%s" % ("、".join(ks) or "无"))
+    log("/boot 占用：%s" % U.out("df -h /boot | tail -1 | awk '{print $3\"/\"$2\" (\"$5\")\"}'"))
+    log("GRUB 菜单：")
+    boot_entries(log)
+
+
+def cli():
+    render(print)
+    if "--default" in sys.argv:
+        set_default(int(sys.argv[sys.argv.index("--default") + 1]), print)
+    if "--purge" in sys.argv:
+        purge(sys.argv[sys.argv.index("--purge") + 1], print)
+    return 0
+
+
+def gui():
+    app = U.App("MintUI 内核管理")
+    ks, _, run = kernels()
+    combo = app.combo(["%d" % i for i in range(max(1, boot_entries(lambda *_: None) or 2))])
+    app.button("刷新", lambda: app.run_async(lambda: (app.clear(), render(app.log))))
+    app.button("设为默认", lambda: app.run_async(lambda: set_default(int(combo.get_active_text() or 0), app.log)))
+    kcombo = app.combo(ks or ["无"])
+    app.button("删除该内核", lambda: app.run_async(lambda: purge(kcombo.get_active_text(), app.log)))
+    app.run_async(lambda: render(app.log))
+    app.main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli() if "--cli" in sys.argv else gui())

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=安装 MintUI
-Comment=把 MintUI 1.0 Pro 安装到硬盘
+Comment=把 MintUI 1.1 Pro 安装到硬盘
 Exec=/usr/local/bin/mintui-install-autostart
 Icon=/usr/lib/mintui/icons/hicolor/256x256/apps/mintui-installer.png
 Terminal=false
