@@ -1,0 +1,27 @@
+PRETTY_NAME="MintUI 1.1 Pro (Bloom)"
+NAME="MintUI"
+VERSION="1.1 Pro (Bloom)"
+VERSION_ID="1.1pro"
+VERSION_CODENAME=bloom
+ID=mintui
+ID_LIKE=debian
+ANSI_COLOR="1;32"
+HOME_URL="https://mint-who-likes-win.github.io/MintUI/"
+DOCUMENTATION_URL="https://mint-who-likes-win.github.io/MintUI/#manual"
+SUPPORT_URL="https://gitee.com/mintmiao-who-loves-playing-win/MintUI"
+BUG_REPORT_URL="https://gitee.com/mintmiao-who-loves-playing-win/MintUI/issues"
+UBUNTU_CODENAME=
+IMAGE_VERSION="1.1pro"
+KERNEL_FLAVOUR="6.1.0-57-amd64"
+
+# ---------------------------------------------------------------------------
+# 你点开的是 /etc/os-release —— 每台 MintUI 都有的那个文件，
+# 只不过这一份是放在仓库里的彩蛋版，系统本体不在这儿。
+#
+#   要源码、构建脚本、包管理器  →  SUPPORT_URL
+#   要镜像、校验值、使用手册    →  HOME_URL
+#   要提 issue 骂人             →  BUG_REPORT_URL
+#
+# 顺便：这台机器上 `cat /etc/os-release` 打出来的是同一份东西，
+# 区别只是那边的 VERSION_ID 真的会被安装器读。
+# ---------------------------------------------------------------------------
