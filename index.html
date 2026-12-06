@@ -565,7 +565,7 @@ footer{border-top:1px solid var(--line);padding:clamp(40px,6vw,66px) 0 34px;marg
 
     <div class="panel">
       <div class="flaw rv" style="--d:0"><div class="idx">01</div><div><h4>ISO 只有 sha256，没有 .asc 分离签名</h4><p>你能校验“下到的是不是这个文件”，但没法用 GPG 验明“这个文件是不是本人发布的”。Ed25519 密钥只用在 .mintpkg 与 .mintup 上。</p></div></div>
-      <div class="flaw rv" style="--d:1"><div class="idx">02</div><div><h4>镜像要分五卷，下完还得自己拼</h4><p>2.03 GiB 超过 GitHub 单文件 2 GiB 上限，Gitee 附件单文件 100MB、单仓库总量 1GB 更装不下，只能切四段 512MB 加一个 28MB 末卷。拼装靠一条 zip 或 cat 命令，手生了容易拼错。</p></div></div>
+      <div class="flaw rv" style="--d:1"><div class="idx">02</div><div><h4>GitHub / Gitee 那条通道仍要分五卷</h4><p>GitHub 单文件 2 GiB、Gitee 附件 100MB，本体 2.03 GiB 塞不进去，所以那边是四段 512MB 加一个 28MB 末卷。主下载已经改成 Zenodo 单文件直链，不用再拼；这条只作备用。</p></div></div>
       <div class="flaw rv" style="--d:2"><div class="idx">03</div><div><h4>没有在线仓库，也没有 apt 源</h4><p>组件全靠镜像内那份离线仓库（<code>/opt/mintui-repo</code>）。想装镜像里没有的包，得自己接 Debian 的源，或者自己打 .mintpkg。</p></div></div>
       <div class="flaw rv" style="--d:3"><div class="idx">04</div><div><h4>生态约等于零</h4><p>没有第三方 .mintpkg 应用。应用商店里只有自研的那几个，其余都是 Debian 现成的软件。</p></div></div>
       <div class="flaw rv" style="--d:4"><div class="idx">05</div><div><h4>单人维护，没有 CI，自动化测试几乎没有</h4><p>62 个命令里仍有一批只做过冒烟测试；回归靠人工在 QEMU 里真装真起。</p></div></div>
@@ -589,11 +589,11 @@ footer{border-top:1px solid var(--line);padding:clamp(40px,6vw,66px) 0 34px;marg
 
     <div class="dl-grid">
       <div class="dl-card rv" style="--d:0">
-        <div class="k">PARTED · GITHUB RELEASES</div>
-        <h3>分卷下载</h3>
-        <p>GitHub 单文件上限 2 GiB，本体 2.03 GiB，所以切成五卷：四个 512 MB 加一个 28 MB 末卷。五个链接都在下面那栏。</p>
-        <a class="go" href="https://github.com/mint-who-likes-win/MintUI/releases/tag/v1.1.0-bloom" target="_blank" rel="noopener">去发行页 →</a>
-              </div>
+        <div class="k">DIRECT · ZENODO</div>
+        <h3>单文件直链</h3>
+        <p>一个文件 2.03 GiB，不用拼卷。CERN 的 Zenodo 存档，带永久 DOI，链接不会失效。</p>
+        <a class="go" href="https://zenodo.org/records/24886141/files/MintUI-1.1-Pro-Bloom-amd64.iso?download=1" target="_blank" rel="noopener">下载 ISO（2.03 GiB）→</a>
+      </div>
       <div class="dl-card rv" style="--d:1">
         <div class="k">BIT TORRENT</div>
         <h3>种子下载</h3>
@@ -609,7 +609,7 @@ footer{border-top:1px solid var(--line);padding:clamp(40px,6vw,66px) 0 34px;marg
     </div>
 
     <div class="merge rv" style="--d:3">
-      <div class="h">PARTED · 五卷 · 单卷 512 MB，末卷 28 MB</div>
+      <div class="h">备用通道 · 五卷 · 单卷 512 MB，末卷 28 MB</div>
       <div class="parts">
         <a href="https://github.com/mint-who-likes-win/MintUI/releases/download/v1.1.0-bloom/MintUI-1.1-Pro-Bloom-amd64.iso.z01" target="_blank" rel="noopener">iso.z01<span>512 MB</span></a>
         <a href="https://github.com/mint-who-likes-win/MintUI/releases/download/v1.1.0-bloom/MintUI-1.1-Pro-Bloom-amd64.iso.z02" target="_blank" rel="noopener">iso.z02<span>512 MB</span></a>
@@ -693,7 +693,7 @@ unzip MintUI-full.zip</pre>
       <span>GPL-2.0 · 底座 Debian 及其组件按各自许可证分发</span>
       <span>1.1 Pro (Bloom) · <b>更新于 2026-12-05</b></span>
       <span>已存档于 Software Heritage · <b>swh:1:ori:cf0f5aa9dd16f43c2ea5c16f10813bd55010d191</b></span>
-      <span>DOI <b>10.5281/zenodo.24885999</b></span>
+      <span>DOI <b>10.5281/zenodo.24886141</b></span>
     </div>
   </div>
 </footer>
